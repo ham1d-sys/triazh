@@ -11,11 +11,10 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
+from triazh.ticket_io import load_support_tickets
+from triazh.triage import TriageProcessor
 
-from ticket_io import load_support_tickets  # noqa: E402
-from triage import TriageProcessor  # noqa: E402
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def percentile(sorted_values: list[float], p: float) -> float:
