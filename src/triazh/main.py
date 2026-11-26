@@ -4,26 +4,37 @@ import csv
 import logging
 import uuid
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import get_args, get_type_hints
 
-from fastapi import FastAPI
+from dotenv import load_dotenv
 from openai import OpenAIError
 from tenacity import RetryError
 
-from hashing_helper import sha256_file, sha256_text, ticket_key
-from manifest import (
+from triazh.hashing_helper import sha256_file, sha256_text, ticket_key
+from triazh.manifest import (
+    CodeInfo,
+    ConfigInfo,
+    CountsInfo,
+    InputInfo,
     Manifest,
     get_git_sha,
     get_release_tag,
     is_dirty,
     write_manifest,
 )
-from schema import TriageSchema
-from ticket_io import load_support_tickets, write_tickets
-from triage import ABORT_COUNT, MAX_CONCURRENCY, MODEL, SYSTEM_PROMPT, TriageProcessor
-from validate import TicketValidator
+from triazh.schema import TriageSchema
+from triazh.ticket_io import load_support_tickets, write_tickets
+from triazh.triage import (
+    ABORT_COUNT,
+    MAX_CONCURRENCY,
+    MODEL,
+    SYSTEM_PROMPT,
+    TriageProcessor,
+)
+from triazh.validate import TicketValidator
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,18 +44,33 @@ logger = logging.getLogger(__name__)
 
 MANIFEST_VERSION = 1
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 INPUT_PATH = PROJECT_ROOT / "data" / "input"
 OUTPUT_PATH = PROJECT_ROOT / "data" / "output"
 
-TICKET_SCHEMA = {
-    "fieldnames": ("ticket_id", "sender", "subject", "body", "received_at"),
-    "timestamp_format": "%Y-%m-%d %H:%M:%S",
-}
+
+@dataclass(frozen=True)
+class TicketSchema:
+    fieldnames: tuple[str, ...]
+    timestamp_format: str
+
+
+@dataclass
+class RunResults:
+    invalid: list[dict[str, str]]
+    needs_review: list[dict[str, str]]
+    triaged: list[dict[str, str]]
+    unattempted: list[dict[str, str]]
+
+
+TICKET_SCHEMA = TicketSchema(
+    fieldnames=("ticket_id", "sender", "subject", "body", "received_at"),
+    timestamp_format="%Y-%m-%d %H:%M:%S",
+)
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="ticket-triage-pipeline")
+    parser = argparse.ArgumentParser(description="triazh")
     parser.add_argument(
         "--mode",
         choices=get_args(get_type_hints(Manifest)["mode"]),
@@ -72,17 +98,16 @@ def generate_run_dir(run_id: str) -> Path:
 
 def load_triaged_keys() -> set[tuple[str, str]]:
     """Collect ticket keys (id + content hash) from triaged.csv files in past run directories."""
-    triaged_keys = set()
+    triaged_keys: set[tuple[str, str]] = set()
 
     for triaged_file_path in OUTPUT_PATH.glob("*/triaged.csv"):
         with open(
-                triaged_file_path,
-                "r",
-                encoding="UTF-8",
-                newline="",
+            triaged_file_path,
+            encoding="UTF-8",
+            newline="",
         ) as triaged_file:
             triaged_keys.update(
-                ticket_key(ticket, TICKET_SCHEMA["fieldnames"])
+                ticket_key(ticket, TICKET_SCHEMA.fieldnames)
                 for ticket in csv.DictReader(triaged_file)
             )
 
@@ -111,17 +136,17 @@ def validate_tickets(tickets: list[dict[str, str]]) -> TicketValidator:
     return validator
 
 
-def write_outputs(run_path: Path, results: dict[str, list]) -> None:
-    fieldnames = TICKET_SCHEMA["fieldnames"]
+def write_outputs(run_path: Path, results: RunResults) -> None:
+    fieldnames = TICKET_SCHEMA.fieldnames
     triage_fields = tuple(TriageSchema.model_fields)
     outputs = (
-        ("invalid_tickets.csv", "invalid", ("reason",)),
-        ("needs_review.csv", "needs_review", ("reason",)),
-        ("triaged.csv", "triaged", triage_fields),
-        ("unattempted.csv", "unattempted", ()),
+        ("invalid_tickets.csv", results.invalid, ("reason",)),
+        ("needs_review.csv", results.needs_review, ("reason",)),
+        ("triaged.csv", results.triaged, triage_fields),
+        ("unattempted.csv", results.unattempted, ()),
     )
-    for filename, key, extra_fields in outputs:
-        write_tickets(results[key], fieldnames, run_path, filename, extra_fields)
+    for filename, rows, extra_fields in outputs:
+        write_tickets(rows, fieldnames, run_path, filename, extra_fields)
 
 
 async def run_pipeline(mode: str, input_path: Path) -> str:
@@ -136,21 +161,21 @@ async def run_pipeline(mode: str, input_path: Path) -> str:
         status="running",
         mode=mode,
         started_at=start_time,
-        code={
-            "git_sha": get_git_sha(PROJECT_ROOT),
-            "release": get_release_tag(PROJECT_ROOT),
-            "dirty": is_dirty(PROJECT_ROOT),
-        },
-        config={
-            "model": MODEL,
-            "prompt_sha256": sha256_text(SYSTEM_PROMPT),
-            "abort_count": ABORT_COUNT,
-            "max_concurrency": MAX_CONCURRENCY,
-        },
-        input={
-            "path": str(input_path),
-            "sha256": sha256_file(input_path),
-        },
+        code=CodeInfo(
+            git_sha=get_git_sha(PROJECT_ROOT),
+            release=get_release_tag(PROJECT_ROOT),
+            dirty=is_dirty(PROJECT_ROOT),
+        ),
+        config=ConfigInfo(
+            model=MODEL,
+            prompt_sha256=sha256_text(SYSTEM_PROMPT),
+            abort_count=ABORT_COUNT,
+            max_concurrency=MAX_CONCURRENCY,
+        ),
+        input=InputInfo(
+            path=str(input_path),
+            sha256=sha256_file(input_path),
+        ),
     )
     write_manifest(run_path, manifest_state)
 
@@ -165,7 +190,7 @@ async def run_pipeline(mode: str, input_path: Path) -> str:
         validator = validate_tickets(support_tickets)
         triage_processor = TriageProcessor(
             validator.tickets,
-            TICKET_SCHEMA["fieldnames"],
+            TICKET_SCHEMA.fieldnames,
             triaged_keys,
         )
         await triage_processor.triage_tickets()
@@ -182,30 +207,36 @@ async def run_pipeline(mode: str, input_path: Path) -> str:
         record_error(manifest_state, "failed", error)
 
     finally:
-        results = {
-            "invalid": list(validator.invalid_tickets.values()) if validator else [],
-            "needs_review": triage_processor.needs_review if triage_processor else [],
-            "triaged": triage_processor.triaged if triage_processor else [],
-            "unattempted": triage_processor.unattempted if triage_processor else [],
-        }
-        counts = {
-            "loaded": len(support_tickets),
-            "invalid": len(results["invalid"]),
-            "skipped": triage_processor.skipped if triage_processor else 0,
-            "triaged": len(results["triaged"]),
-            "needs_review": len(results["needs_review"]),
-            "unattempted": len(results["unattempted"]),
-        }
+        results = RunResults(
+            invalid=list(validator.invalid_tickets.values()) if validator else [],
+            needs_review=triage_processor.needs_review if triage_processor else [],
+            triaged=triage_processor.triaged if triage_processor else [],
+            unattempted=triage_processor.unattempted if triage_processor else [],
+        )
+        counts = CountsInfo(
+            loaded=len(support_tickets),
+            invalid=len(results.invalid),
+            skipped=triage_processor.skipped if triage_processor else 0,
+            triaged=len(results.triaged),
+            needs_review=len(results.needs_review),
+            unattempted=len(results.unattempted),
+        )
         manifest_state.counts = counts
         manifest_state.needs_review_breakdown = dict(
-            Counter(ticket["reason"] for ticket in results["needs_review"])
+            Counter(ticket["reason"] for ticket in results.needs_review)
         )
 
-        accounted = sum(v for k, v in counts.items() if k != "loaded")
-        if manifest_state.status != "failed" and accounted != counts["loaded"]:
+        accounted = (
+            counts.invalid
+            + counts.skipped
+            + counts.triaged
+            + counts.needs_review
+            + counts.unattempted
+        )
+        if manifest_state.status != "failed" and accounted != counts.loaded:
             logger.warning(
                 "Count mismatch: loaded %d tickets but accounted for %d tickets.",
-                counts["loaded"],
+                counts.loaded,
                 accounted,
             )
             manifest_state.status = "failed"
@@ -226,6 +257,7 @@ async def run_pipeline(mode: str, input_path: Path) -> str:
 
 
 async def main(mode: str, input_path: Path):
+    load_dotenv()
     input_files = sorted(input_path.glob("*.csv")) if input_path.is_dir() else [input_path]
     if not input_files:
         logger.warning("No CSV files found in %s.", input_path)
@@ -236,7 +268,10 @@ async def main(mode: str, input_path: Path):
         status = await run_pipeline(mode, input_file)
 
         if status == "aborted":
-            logger.warning("Run aborted; skipping the remaining %d file(s).", len(input_files) - number)
+            logger.warning(
+                "Run aborted; skipping the remaining %d file(s).",
+                len(input_files) - number,
+            )
             break
 
 
