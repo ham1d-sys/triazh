@@ -1,11 +1,10 @@
 import logging
-from datetime import datetime as dt
-from typing import Dict, List
+from datetime import datetime
 
 from email_validator import EmailNotValidError, validate_email
 
-from triazh.hashing_helper import ticket_key
 from triazh.format import strptime_format_to_iso_8601_template
+from triazh.hashing_helper import ticket_key
 
 logger = logging.getLogger(__name__)
 
@@ -17,14 +16,16 @@ class TicketValidator:
         self.tickets = tickets
         self.expected_ticket_fields = ticket_schema.fieldnames
         self.expected_timestamp_format = ticket_schema.timestamp_format
-        self.invalid_tickets = {}
+        self.invalid_tickets: dict[int, dict] = {}
 
     def add_invalid_ticket(self, ticket: dict, reason: str) -> None:
         """Add invalid tickets to self.invalid_tickets."""
         key = id(ticket)
         if key not in self.invalid_tickets:
-            self.invalid_tickets[key] = {**{name: ticket.get(name) for name in self.expected_ticket_fields},
-                                         "reason": reason}
+            self.invalid_tickets[key] = {
+                **{name: ticket.get(name) for name in self.expected_ticket_fields},
+                "reason": reason,
+            }
         else:
             self.invalid_tickets[key]["reason"] += "; " + reason
 
@@ -34,7 +35,7 @@ class TicketValidator:
             invalid_ids = set(self.invalid_tickets)
             self.tickets = [ticket for ticket in self.tickets if id(ticket) not in invalid_ids]
 
-    def ensure_expected_fields_present_and_non_empty(self) -> None:
+    def check_expected_fields_present_and_non_empty(self) -> None:
         """Ensure that all expected ticket fields are present and non-empty."""
         empty_count = 0
         missing_count = 0
@@ -44,8 +45,11 @@ class TicketValidator:
             missing_fields = set(self.expected_ticket_fields) - actual_fields
 
             if not missing_fields:
-                empty_fields = set(
-                    [field for field, val in ticket.items() if field in self.expected_ticket_fields and not val])
+                empty_fields = {
+                    field
+                    for field, val in ticket.items()
+                    if field in self.expected_ticket_fields and not val
+                }
                 if not empty_fields:
                     continue
                 reason_invalid = "Empty expected field(s)."
@@ -63,13 +67,13 @@ class TicketValidator:
 
         self.cleanup_tickets()
 
-    def ensure_body_in_valid_tickets_gte_3_chars(self) -> None:
+    def check_body_in_valid_tickets_gte_3_chars(self) -> None:
         """Ensure that the body field of a ticket is greater than or equal to 3 characters."""
         lt_3_chars_count = 0
 
         for ticket in self.tickets:
             body = ticket.get("body", "").strip()
-            if not len(body) >= 3:
+            if len(body) < 3:
                 reason_invalid = "`body` field is under 3 characters."
                 self.add_invalid_ticket(ticket, reason_invalid)
                 lt_3_chars_count += 1
@@ -77,26 +81,28 @@ class TicketValidator:
         if lt_3_chars_count:
             logger.warning(f"Found {lt_3_chars_count} ticket(s) whose `body` field is under 3 characters.")
 
-    def ensure_valid_received_at_timestamp(self) -> None:
+    def check_valid_received_at_timestamp(self) -> None:
         """Ensure that the received_at field of a ticket is the expected timestamp format."""
         readable_timestamp_format = strptime_format_to_iso_8601_template(self.expected_timestamp_format)
         invalid_timestamp_count = 0
 
         for ticket in self.tickets:
-            received_at = ticket.get("received_at")
+            received_at = ticket.get("received_at") or ""
             try:
-                dt.strptime(received_at, self.expected_timestamp_format)
+                datetime.strptime(received_at, self.expected_timestamp_format)
                 continue
             except ValueError:
-                reason_invalid = f"`received_at` field contains an invalid timestamp."
+                reason_invalid = "`received_at` field contains an invalid timestamp."
                 self.add_invalid_ticket(ticket, reason_invalid)
                 invalid_timestamp_count += 1
 
         if invalid_timestamp_count:
             logger.warning(
-                f"Found {invalid_timestamp_count} ticket(s) whose `received_at` timestamp field does not follow the expected '{readable_timestamp_format}' format.")
+                f"Found {invalid_timestamp_count} ticket(s) whose `received_at` timestamp field "
+                f"does not follow the expected '{readable_timestamp_format}' format."
+            )
 
-    def ensure_valid_sender(self) -> None:
+    def check_valid_sender(self) -> None:
         """Ensure that the sender field of a ticket is a valid email address (RFC syntax, no DNS lookup)."""
         invalid_sender_count = 0
 
@@ -114,9 +120,10 @@ class TicketValidator:
 
         if invalid_sender_count:
             logger.warning(
-                f"Found {invalid_sender_count} ticket(s) whose `sender` field doesn't match an email address' format.")
+                f"Found {invalid_sender_count} ticket(s) whose `sender` field doesn't match an email address' format."
+            )
 
-    def ensure_ticket_unique(self) -> None:
+    def check_ticket_unique(self) -> None:
         """Ensure no ticket repeats the same `ticket_id` and content as an earlier one."""
         duplicate_count = 0
 

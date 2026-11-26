@@ -127,11 +127,11 @@ def record_error(manifest: Manifest, status: str, error: Exception) -> None:
 
 def validate_tickets(tickets: list[dict[str, str]]) -> TicketValidator:
     validator = TicketValidator(tickets, TICKET_SCHEMA)
-    validator.ensure_expected_fields_present_and_non_empty()
-    validator.ensure_ticket_unique()
-    validator.ensure_body_in_valid_tickets_gte_3_chars()
-    validator.ensure_valid_received_at_timestamp()
-    validator.ensure_valid_sender()
+    validator.check_expected_fields_present_and_non_empty()
+    validator.check_ticket_unique()
+    validator.check_body_in_valid_tickets_gte_3_chars()
+    validator.check_valid_received_at_timestamp()
+    validator.check_valid_sender()
     validator.cleanup_tickets()
     return validator
 
