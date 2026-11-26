@@ -61,11 +61,21 @@ class TriageProcessor:
         self.tickets = tickets
         self.ticket_fieldnames = ticket_fieldnames
         self.triaged_keys = triaged_keys
-        self.triaged = []
-        self.needs_review = []
+        self.triaged: list[dict[str, str]] = []
+        self.needs_review: list[dict[str, str]] = []
         self.skipped = 0
-        self.attempted_keys = []
-        self.unattempted = []
+        self.attempted_keys: set[tuple[str, str]] = set()
+        self.unattempted: list[dict[str, str]] = []
+
+    def _ticket_row(self, ticket: dict[str, str], **extra: str) -> dict[str, str]:
+        return {**{name: ticket[name] for name in self.ticket_fieldnames}, **extra}
+
+    def _mark_attempted(self, ticket: dict[str, str]) -> None:
+        self.attempted_keys.add(ticket_key(ticket, self.ticket_fieldnames))
+
+    def _record_needs_review(self, ticket: dict[str, str], reason: str) -> None:
+        self.needs_review.append(self._ticket_row(ticket, reason=reason))
+        self._mark_attempted(ticket)
 
     @retry(
         retry=retry_if_exception_type(RETRY_EXCEPTIONS),
@@ -95,21 +105,14 @@ class TriageProcessor:
 
             for item in output.content:
                 if item.type == "refusal":
-                    self.needs_review.append(
-                        {**{name: ticket[name] for name in self.ticket_fieldnames}, "reason": "Refusal."})
-                    self.attempted_keys.append(
-                        ticket_key(ticket, self.ticket_fieldnames))
+                    self._record_needs_review(ticket, "Refusal.")
                     return True  # indicate processing failed
                 else:
-                    self.triaged.append({**{name: ticket[name] for name in self.ticket_fieldnames},
-                                         **response.output_parsed.model_dump()})
-                    self.attempted_keys.append(
-                        ticket_key(ticket, self.ticket_fieldnames))
+                    self.triaged.append(self._ticket_row(ticket, **response.output_parsed.model_dump()))
+                    self._mark_attempted(ticket)
                     return False  # indicate processing succeeded
 
-        self.needs_review.append(
-            {**{name: ticket[name] for name in self.ticket_fieldnames}, "reason": "No usable response."})
-        self.attempted_keys.append(ticket_key(ticket, self.ticket_fieldnames))
+        self._record_needs_review(ticket, "No usable response.")
         return True  # indicate processing failed
 
     async def triage_tickets(self) -> None:
@@ -129,11 +132,10 @@ class TriageProcessor:
                     unclassified_status = await self.triage_ticket(ticket)
                 except RETRY_EXCEPTIONS as e:
                     unclassified_count += 1
-                    self.needs_review.append(
-                        {**{name: ticket[name] for name in self.ticket_fieldnames},
-                         "reason": f"{type(e).__name__} after {STOP_COUNT} triage attempts."})
-                    self.attempted_keys.append(
-                        ticket_key(ticket, self.ticket_fieldnames))
+                    self._record_needs_review(
+                        ticket,
+                        f"{type(e).__name__} after {STOP_COUNT} triage attempts.",
+                    )
                     consecutive_failures += 1
                     if consecutive_failures >= ABORT_COUNT:
                         aborted = True
@@ -154,14 +156,16 @@ class TriageProcessor:
         results = await asyncio.gather(*(triage_with_limit(ticket) for ticket in pending), return_exceptions=True)
 
         # Tasks finish in any order; restore the input order.
-        order = {ticket_key(ticket, self.ticket_fieldnames)                 : index for index, ticket in enumerate(self.tickets)}
+        order = {ticket_key(ticket, self.ticket_fieldnames): index for index, ticket in enumerate(self.tickets)}
         for rows in (self.triaged, self.needs_review):
-            rows.sort(key=lambda row: order[ticket_key(
-                row, self.ticket_fieldnames)])
+            rows.sort(key=lambda row: order[ticket_key(row, self.ticket_fieldnames)])
 
         if aborted:
-            self.unattempted = [ticket for ticket in pending if
-                                ticket_key(ticket, self.ticket_fieldnames) not in self.attempted_keys]
+            self.unattempted = [
+                ticket
+                for ticket in pending
+                if ticket_key(ticket, self.ticket_fieldnames) not in self.attempted_keys
+            ]
             unexpected_error = next(
                 (result for result in results if isinstance(result, BaseException)), None)
             if unexpected_error:
