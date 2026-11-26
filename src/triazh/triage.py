@@ -17,7 +17,7 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
-from triazh.hashing_helper import ticket_key
+from triazh.hashing import ticket_key
 from triazh.schema import TriageSchema
 
 

@@ -3,8 +3,8 @@ from datetime import datetime
 
 from email_validator import EmailNotValidError, validate_email
 
-from triazh.format import strptime_format_to_iso_8601_template
-from triazh.hashing_helper import ticket_key
+from triazh.formatting import strptime_format_to_iso_8601_template
+from triazh.hashing import ticket_key
 
 logger = logging.getLogger(__name__)
 

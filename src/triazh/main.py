@@ -11,7 +11,7 @@ from typing import get_args
 
 from dotenv import load_dotenv
 
-from triazh.hashing_helper import sha256_file, sha256_text, ticket_key
+from triazh.hashing import sha256_file, sha256_text, ticket_key
 from triazh.manifest import (
     CodeInfo,
     ConfigInfo,
@@ -114,7 +114,7 @@ def load_triaged_keys() -> set[tuple[str, str]]:
     return triaged_keys
 
 
-def utc_now() -> str:
+def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -151,7 +151,7 @@ def write_outputs(run_path: Path, results: RunResults) -> None:
 
 async def run_pipeline(mode: RunMode, input_path: Path) -> str:
     """Run the pipeline on one input file and return the run's final status."""
-    start_time = utc_now()
+    start_time = utc_now_iso()
     run_id = start_time.replace(":", "-") + "_" + uuid.uuid4().hex
     run_path = generate_run_dir(run_id)
 
@@ -244,7 +244,7 @@ async def run_pipeline(mode: RunMode, input_path: Path) -> str:
         if manifest_state.status == "running":
             manifest_state.status = "completed"
 
-        manifest_state.finished_at = utc_now()
+        manifest_state.finished_at = utc_now_iso()
         write_manifest(run_path, manifest_state)
 
     return manifest_state.status
