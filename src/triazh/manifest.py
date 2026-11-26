@@ -1,10 +1,10 @@
 import json
 import os
 import subprocess
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from logging import getLogger
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Literal
 
 logger = getLogger(__name__)
 
@@ -40,24 +40,23 @@ class CountsInfo:
     unattempted: int = 0
 
 
-def git(*args: str, repo: str = ".") -> str:
+def git(*args: str, repo: Path | str = Path(".")) -> str:
     result = subprocess.run(["git", *args], cwd=Path(repo), capture_output=True, text=True, check=True)
     return result.stdout.strip()
 
 
-def get_git_sha(repo: Path):
-    result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True)
-    return result.stdout.strip()
+def get_git_sha(repo: Path | str) -> str:
+    return git("rev-parse", "HEAD", repo=repo)
 
 
-def get_release_tag(repo: Path) -> str | None:
+def get_release_tag(repo: Path | str) -> str | None:
     try:
         return git("describe", "--tags", "--exact-match", "HEAD", repo=repo)
     except subprocess.CalledProcessError:
         return None
 
 
-def is_dirty(repo: Path) -> bool:
+def is_dirty(repo: Path | str) -> bool:
     return bool(git("status", "--porcelain", repo=repo))
 
 
