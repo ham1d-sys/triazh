@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from openai import APIConnectionError
-from tenacity import wait_none, RetryError
+from tenacity import wait_none
 
-from triage import TriageProcessor, STOP_COUNT
+from triazh.triage import STOP_COUNT, TriageAborted, TriageProcessor
 
 TICKET_FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")
 
@@ -51,7 +51,7 @@ def make_response_output(refusal: bool = False, fail: bool = False) -> MagicMock
     return response
 
 
-@patch("triage.get_client")
+@patch("triazh.triage.get_client")
 def test_triage_ticket_retry_after_transient_error(mock_client, triage_processor: TriageProcessor):
     """Ensure triage_ticket() retries after API connection errors."""
     triage_processor.triage_ticket.retry.wait = wait_none()
@@ -64,23 +64,23 @@ def test_triage_ticket_retry_after_transient_error(mock_client, triage_processor
     assert stats["attempt_number"] == STOP_COUNT
 
 
-@patch("triage.get_client")
+@patch("triazh.triage.get_client")
 def test_triage_tickets_abort_after_consecutive_transient_errors(mock_client: MagicMock,
                                                                  monkeypatch: pytest.MonkeyPatch):
     """Ensure triage_tickets() abort current batch after consecutive API connection errors."""
-    monkeypatch.setattr("triage.ABORT_COUNT", 1)
-    monkeypatch.setattr("triage.MAX_CONCURRENCY", 1)
+    monkeypatch.setattr("triazh.triage.ABORT_COUNT", 1)
+    monkeypatch.setattr("triazh.triage.MAX_CONCURRENCY", 1)
     processor = TriageProcessor(make_tickets(3), TICKET_FIELDNAMES, triaged_keys=set())
     processor.triage_ticket.retry.wait = wait_none()
     mock_client.return_value.responses.parse = AsyncMock(side_effect=APIConnectionError(request=MagicMock()))
-    with pytest.raises(RetryError):
+    with pytest.raises(TriageAborted):
         asyncio.run(processor.triage_tickets())
 
     assert len(processor.needs_review) == 1, "Only the first ticket should have been attempted."
     assert [ticket["ticket_id"] for ticket in processor.unattempted] == ["T01", "T02"]
 
 
-@patch("triage.get_client")
+@patch("triazh.triage.get_client")
 def test_triage_tickets_handles_refusal_response(mock_client: MagicMock, triage_processor: TriageProcessor):
     """Ensure refused tickets are added to TriageProcessor.needs_review with the correct reason."""
     mock_client.return_value.responses.parse = AsyncMock(return_value=make_response_output(refusal=True))
@@ -92,10 +92,10 @@ def test_triage_tickets_handles_refusal_response(mock_client: MagicMock, triage_
     }
 
 
-@patch("triage.get_client")
+@patch("triazh.triage.get_client")
 def test_triage_tickets_respects_max_concurrency(mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch):
     """Ensure no more than MAX_CONCURRENCY API calls are in flight at once."""
-    monkeypatch.setattr("triage.MAX_CONCURRENCY", 2)
+    monkeypatch.setattr("triazh.triage.MAX_CONCURRENCY", 2)
     in_flight = peak = 0
 
     async def slow_parse(**kwargs):
@@ -114,10 +114,10 @@ def test_triage_tickets_respects_max_concurrency(mock_client: MagicMock, monkeyp
     assert len(processor.triaged) == 6
 
 
-@patch("triage.get_client")
+@patch("triazh.triage.get_client")
 def test_triage_tickets_keeps_input_order(mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch):
     """Ensure results are in input order even when later tickets finish first."""
-    monkeypatch.setattr("triage.MAX_CONCURRENCY", 6)
+    monkeypatch.setattr("triazh.triage.MAX_CONCURRENCY", 6)
 
     async def parse_later_tickets_faster(**kwargs):
         index = int(json.loads(kwargs["input"][1]["content"])["subject"][1:])

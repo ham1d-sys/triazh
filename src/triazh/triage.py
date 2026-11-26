@@ -6,15 +6,27 @@ from logging import getLogger
 from typing import List, Dict
 
 from dotenv import load_dotenv
-from openai import AsyncOpenAI, APIConnectionError, RateLimitError, InternalServerError
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter, RetryError
+from openai import (AsyncOpenAI,
+                    APIConnectionError,
+                    RateLimitError,
+                    InternalServerError)
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
 
-from hashing_helper import ticket_key
-from schema import TriageSchema
+from triazh.hashing_helper import ticket_key
+from triazh.schema import TriageSchema
+
+
+class TriageAborted(Exception):
+    """Raised when triage is aborted after consecutive transient API failures."""
 
 logger = getLogger(__name__)
 
-load_dotenv()
+
 _client = None
 
 INITIAL_WAIT = 1
@@ -27,7 +39,8 @@ LLM_TICKET_FIELDS = ("sender", "subject", "body")
 RETRY_EXCEPTIONS = (APIConnectionError, RateLimitError, InternalServerError)
 
 MODEL = "gpt-5.6-luna"
-SYSTEM_PROMPT = (Path(__file__).resolve().parent.parent / "system_prompt.md").read_text(encoding="utf-8").strip()
+SYSTEM_PROMPT = (Path(__file__).resolve().parent.parent.parent /
+                 "system_prompt.md").read_text(encoding="utf-8").strip()
 
 
 def get_client():
@@ -44,7 +57,7 @@ def get_client():
 class TriageProcessor:
     """Triage tickets."""
 
-    def __init__(self, tickets: List[Dict[str, str]], ticket_fieldnames, triaged_keys):
+    def __init__(self, tickets: list[dict[str, str]], ticket_fieldnames, triaged_keys):
         self.tickets = tickets
         self.ticket_fieldnames = ticket_fieldnames
         self.triaged_keys = triaged_keys
@@ -60,7 +73,7 @@ class TriageProcessor:
         stop=stop_after_attempt(STOP_COUNT),
         reraise=True,
     )
-    async def triage_ticket(self, ticket: Dict[str, str]) -> bool:
+    async def triage_ticket(self, ticket: dict[str, str]) -> bool:
         """Triage a single ticket using the OpenAI API."""
         response = await get_client().responses.parse(
             model=MODEL,
@@ -84,12 +97,14 @@ class TriageProcessor:
                 if item.type == "refusal":
                     self.needs_review.append(
                         {**{name: ticket[name] for name in self.ticket_fieldnames}, "reason": "Refusal."})
-                    self.attempted_keys.append(ticket_key(ticket, self.ticket_fieldnames))
+                    self.attempted_keys.append(
+                        ticket_key(ticket, self.ticket_fieldnames))
                     return True  # indicate processing failed
                 else:
                     self.triaged.append({**{name: ticket[name] for name in self.ticket_fieldnames},
                                          **response.output_parsed.model_dump()})
-                    self.attempted_keys.append(ticket_key(ticket, self.ticket_fieldnames))
+                    self.attempted_keys.append(
+                        ticket_key(ticket, self.ticket_fieldnames))
                     return False  # indicate processing succeeded
 
         self.needs_review.append(
@@ -104,7 +119,7 @@ class TriageProcessor:
         consecutive_failures = 0
         aborted = False
 
-        async def triage_with_limit(ticket: Dict[str, str]) -> None:
+        async def triage_with_limit(ticket: dict[str, str]) -> None:
             nonlocal unclassified_count, consecutive_failures, aborted
             async with semaphore:
                 if aborted:
@@ -117,7 +132,8 @@ class TriageProcessor:
                     self.needs_review.append(
                         {**{name: ticket[name] for name in self.ticket_fieldnames},
                          "reason": f"{type(e).__name__} after {STOP_COUNT} triage attempts."})
-                    self.attempted_keys.append(ticket_key(ticket, self.ticket_fieldnames))
+                    self.attempted_keys.append(
+                        ticket_key(ticket, self.ticket_fieldnames))
                     consecutive_failures += 1
                     if consecutive_failures >= ABORT_COUNT:
                         aborted = True
@@ -138,18 +154,21 @@ class TriageProcessor:
         results = await asyncio.gather(*(triage_with_limit(ticket) for ticket in pending), return_exceptions=True)
 
         # Tasks finish in any order; restore the input order.
-        order = {ticket_key(ticket, self.ticket_fieldnames): index for index, ticket in enumerate(self.tickets)}
+        order = {ticket_key(ticket, self.ticket_fieldnames)                 : index for index, ticket in enumerate(self.tickets)}
         for rows in (self.triaged, self.needs_review):
-            rows.sort(key=lambda row: order[ticket_key(row, self.ticket_fieldnames)])
+            rows.sort(key=lambda row: order[ticket_key(
+                row, self.ticket_fieldnames)])
 
         if aborted:
             self.unattempted = [ticket for ticket in pending if
                                 ticket_key(ticket, self.ticket_fieldnames) not in self.attempted_keys]
-            unexpected_error = next((result for result in results if isinstance(result, BaseException)), None)
+            unexpected_error = next(
+                (result for result in results if isinstance(result, BaseException)), None)
             if unexpected_error:
                 raise unexpected_error
-            raise RetryError(
+            raise TriageAborted(
                 f"Hit {ABORT_COUNT} consecutive API connection, rate-limit or internal server errors")
 
         if unclassified_count:
-            logger.warning(f"{unclassified_count} tickets couldn't be classified. Review them in `needs_review.csv`.")
+            logger.warning(
+                f"{unclassified_count} tickets couldn't be classified. Review them in `needs_review.csv`.")

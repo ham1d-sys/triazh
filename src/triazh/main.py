@@ -11,7 +11,6 @@ from typing import get_args
 
 from dotenv import load_dotenv
 from openai import OpenAIError
-from tenacity import RetryError
 
 from triazh.hashing_helper import sha256_file, sha256_text, ticket_key
 from triazh.manifest import (
@@ -33,6 +32,7 @@ from triazh.triage import (
     MAX_CONCURRENCY,
     MODEL,
     SYSTEM_PROMPT,
+    TriageAborted,
     TriageProcessor,
 )
 from triazh.validate import TicketValidator
@@ -196,7 +196,7 @@ async def run_pipeline(mode: RunMode, input_path: Path) -> str:
         )
         await triage_processor.triage_tickets()
 
-    except RetryError as error:
+    except TriageAborted as error:
         record_error(manifest_state, "aborted", error)
     except (csv.Error, UnicodeDecodeError) as error:
         record_error(manifest_state, "failed", error)
