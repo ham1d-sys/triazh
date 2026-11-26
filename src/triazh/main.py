@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import get_args
 
 from dotenv import load_dotenv
-from openai import OpenAIError
 
 from triazh.hashing_helper import sha256_file, sha256_text, ticket_key
 from triazh.manifest import (
@@ -198,12 +197,6 @@ async def run_pipeline(mode: RunMode, input_path: Path) -> str:
 
     except TriageAborted as error:
         record_error(manifest_state, "aborted", error)
-    except (csv.Error, UnicodeDecodeError) as error:
-        record_error(manifest_state, "failed", error)
-    except OSError as error:
-        record_error(manifest_state, "failed", error)
-    except OpenAIError as error:
-        record_error(manifest_state, "failed", error)
     except Exception as error:
         record_error(manifest_state, "failed", error)
 
