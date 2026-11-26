@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import get_args, get_type_hints
+from typing import get_args
 
 from dotenv import load_dotenv
 from openai import OpenAIError
@@ -20,6 +20,7 @@ from triazh.manifest import (
     CountsInfo,
     InputInfo,
     Manifest,
+    RunMode,
     get_git_sha,
     get_release_tag,
     is_dirty,
@@ -73,7 +74,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="triazh")
     parser.add_argument(
         "--mode",
-        choices=get_args(get_type_hints(Manifest)["mode"]),
+        choices=get_args(RunMode),
         required=True,
         help="Run mode: production or eval.",
     )
@@ -149,7 +150,7 @@ def write_outputs(run_path: Path, results: RunResults) -> None:
         write_tickets(rows, fieldnames, run_path, filename, extra_fields)
 
 
-async def run_pipeline(mode: str, input_path: Path) -> str:
+async def run_pipeline(mode: RunMode, input_path: Path) -> str:
     """Run the pipeline on one input file and return the run's final status."""
     start_time = utc_now()
     run_id = start_time.replace(":", "-") + "_" + uuid.uuid4().hex
@@ -256,7 +257,7 @@ async def run_pipeline(mode: str, input_path: Path) -> str:
     return manifest_state.status
 
 
-async def main(mode: str, input_path: Path):
+async def main(mode: RunMode, input_path: Path):
     load_dotenv()
     input_files = sorted(input_path.glob("*.csv")) if input_path.is_dir() else [input_path]
     if not input_files:

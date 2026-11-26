@@ -12,7 +12,7 @@ logger = getLogger(__name__)
 @dataclass
 class CodeInfo:
     git_sha: str
-    release: Optional[str]
+    release: str | None
     dirty: bool
 
 
@@ -61,20 +61,23 @@ def is_dirty(repo: Path) -> bool:
     return bool(git("status", "--porcelain", repo=repo))
 
 
+RunMode = Literal["production", "eval"]
+
+
 @dataclass
 class Manifest:
     manifest_version: int
     run_id: str
     status: Literal["running", "aborted", "completed", "failed"]
-    mode: Literal["production", "eval"]
+    mode: RunMode
     started_at: str
     code: CodeInfo
     config: ConfigInfo
     input: InputInfo
     counts: CountsInfo = field(default_factory=CountsInfo)
-    finished_at: Optional[str] = None
+    finished_at: str | None = None
     needs_review_breakdown: dict[str, int] = field(default_factory=dict)
-    error: Optional[str] = None
+    error: str | None = None
 
 
 def write_manifest(path: Path, manifest: Manifest):
