@@ -11,6 +11,9 @@ import sys
 import time
 from pathlib import Path
 
+from openai import AsyncOpenAI
+
+from triazh.pipeline import Settings
 from triazh.ticket_io import load_support_tickets
 from triazh.triage import TriageProcessor
 
@@ -22,14 +25,14 @@ def percentile(sorted_values: list[float], p: float) -> float:
 
 
 async def measure(processor, tickets, passes, durations, errors):
-    single_call = TriageProcessor.triage_ticket.__wrapped__  # skip tenacity so retries don't skew timings
+    single_call = processor.triage_ticket.__wrapped__  # skip tenacity so retries don't skew timings
     total = passes * len(tickets)
     calls = (ticket for _ in range(passes) for ticket in tickets)
     for number, ticket in enumerate(calls, start=1):
         print(f"[{number}/{total}] {ticket['ticket_id']} ... ", end="", flush=True)
         start = time.perf_counter()
         try:
-            await single_call(processor, ticket)
+            await single_call(ticket)
         except Exception as error:
             errors.append(type(error).__name__)
             print(f"error: {type(error).__name__}")
@@ -45,7 +48,19 @@ def main():
     args = parser.parse_args()
 
     tickets = load_support_tickets(args.input)
-    processor = TriageProcessor(tickets, ("ticket_id", "sender", "subject", "body", "received_at"), set())
+    settings = Settings.from_environment()
+    client = AsyncOpenAI(
+        api_key=settings.openai_api_key,
+        timeout=settings.api_timeout_seconds,
+        max_retries=0,
+    )
+    processor = TriageProcessor(
+        settings,
+        client,
+        tickets,
+        ("ticket_id", "sender", "subject", "body", "received_at"),
+        set(),
+    )
 
     durations, errors = [], []
     try:

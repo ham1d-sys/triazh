@@ -1,12 +1,14 @@
 import asyncio
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from dataclasses import replace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from openai import APIConnectionError
 from tenacity import wait_none
 
-from triazh.triage import STOP_COUNT, TriageAborted, TriageProcessor
+from triazh.pipeline import Settings
+from triazh.triage import TriageAborted, TriageProcessor
 
 TICKET_FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")
 
@@ -25,8 +27,18 @@ def make_tickets(count: int) -> list[dict[str, str]]:
 
 
 @pytest.fixture
-def triage_processor():
-    return TriageProcessor(test_tickets, TICKET_FIELDNAMES, triaged_keys=set())
+def settings() -> Settings:
+    return Settings(openai_api_key="test-key", system_prompt="test prompt")
+
+
+@pytest.fixture
+def mock_client() -> MagicMock:
+    return MagicMock()
+
+
+@pytest.fixture
+def triage_processor(settings: Settings, mock_client: MagicMock) -> TriageProcessor:
+    return TriageProcessor(settings, mock_client, test_tickets, TICKET_FIELDNAMES, triaged_keys=set())
 
 
 def make_response_output(refusal: bool = False, fail: bool = False) -> MagicMock | None:
@@ -51,28 +63,31 @@ def make_response_output(refusal: bool = False, fail: bool = False) -> MagicMock
     return response
 
 
-@patch("triazh.triage.get_client")
-def test_triage_ticket_retry_after_transient_error(mock_client, triage_processor: TriageProcessor):
+def test_triage_ticket_retry_after_transient_error(
+    settings: Settings,
+    mock_client: MagicMock,
+    triage_processor: TriageProcessor,
+):
     """Ensure triage_ticket() retries after API connection errors."""
     triage_processor.triage_ticket.retry.wait = wait_none()
-    mock_client.return_value.responses.parse = AsyncMock(side_effect=APIConnectionError(request=MagicMock()))
+    mock_client.responses.parse = AsyncMock(side_effect=APIConnectionError(request=MagicMock()))
     with pytest.raises(APIConnectionError):
         asyncio.run(triage_processor.triage_ticket(test_tickets[0]))
 
     stats = triage_processor.triage_ticket.statistics
     assert "attempt_number" in stats
-    assert stats["attempt_number"] == STOP_COUNT
+    assert stats["attempt_number"] == settings.stop_count
 
 
-@patch("triazh.triage.get_client")
-def test_triage_tickets_abort_after_consecutive_transient_errors(mock_client: MagicMock,
-                                                                 monkeypatch: pytest.MonkeyPatch):
+def test_triage_tickets_abort_after_consecutive_transient_errors(
+    settings: Settings,
+    mock_client: MagicMock,
+):
     """Ensure triage_tickets() abort current batch after consecutive API connection errors."""
-    monkeypatch.setattr("triazh.triage.ABORT_COUNT", 1)
-    monkeypatch.setattr("triazh.triage.MAX_CONCURRENCY", 1)
-    processor = TriageProcessor(make_tickets(3), TICKET_FIELDNAMES, triaged_keys=set())
+    custom_settings = replace(settings, abort_count=1, max_concurrency=1)
+    processor = TriageProcessor(custom_settings, mock_client, make_tickets(3), TICKET_FIELDNAMES, triaged_keys=set())
     processor.triage_ticket.retry.wait = wait_none()
-    mock_client.return_value.responses.parse = AsyncMock(side_effect=APIConnectionError(request=MagicMock()))
+    mock_client.responses.parse = AsyncMock(side_effect=APIConnectionError(request=MagicMock()))
     with pytest.raises(TriageAborted):
         asyncio.run(processor.triage_tickets())
 
@@ -80,10 +95,12 @@ def test_triage_tickets_abort_after_consecutive_transient_errors(mock_client: Ma
     assert [ticket["ticket_id"] for ticket in processor.unattempted] == ["T01", "T02"]
 
 
-@patch("triazh.triage.get_client")
-def test_triage_tickets_handles_refusal_response(mock_client: MagicMock, triage_processor: TriageProcessor):
+def test_triage_tickets_handles_refusal_response(
+    mock_client: MagicMock,
+    triage_processor: TriageProcessor,
+):
     """Ensure refused tickets are added to TriageProcessor.needs_review with the correct reason."""
-    mock_client.return_value.responses.parse = AsyncMock(return_value=make_response_output(refusal=True))
+    mock_client.responses.parse = AsyncMock(return_value=make_response_output(refusal=True))
     asyncio.run(triage_processor.triage_tickets())
     assert triage_processor.needs_review, "Expected refused ticket to require review."
     assert triage_processor.needs_review[0] == {
@@ -92,10 +109,12 @@ def test_triage_tickets_handles_refusal_response(mock_client: MagicMock, triage_
     }
 
 
-@patch("triazh.triage.get_client")
-def test_triage_tickets_respects_max_concurrency(mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch):
-    """Ensure no more than MAX_CONCURRENCY API calls are in flight at once."""
-    monkeypatch.setattr("triazh.triage.MAX_CONCURRENCY", 2)
+def test_triage_tickets_respects_max_concurrency(
+    settings: Settings,
+    mock_client: MagicMock,
+):
+    """Ensure no more than max_concurrency API calls are in flight at once."""
+    custom_settings = replace(settings, max_concurrency=2)
     in_flight = peak = 0
 
     async def slow_parse(**kwargs):
@@ -106,27 +125,29 @@ def test_triage_tickets_respects_max_concurrency(mock_client: MagicMock, monkeyp
         in_flight -= 1
         return make_response_output()
 
-    mock_client.return_value.responses.parse = slow_parse
-    processor = TriageProcessor(make_tickets(6), TICKET_FIELDNAMES, triaged_keys=set())
+    mock_client.responses.parse = slow_parse
+    processor = TriageProcessor(custom_settings, mock_client, make_tickets(6), TICKET_FIELDNAMES, triaged_keys=set())
     asyncio.run(processor.triage_tickets())
 
     assert peak == 2
     assert len(processor.triaged) == 6
 
 
-@patch("triazh.triage.get_client")
-def test_triage_tickets_keeps_input_order(mock_client: MagicMock, monkeypatch: pytest.MonkeyPatch):
+def test_triage_tickets_keeps_input_order(
+    settings: Settings,
+    mock_client: MagicMock,
+):
     """Ensure results are in input order even when later tickets finish first."""
-    monkeypatch.setattr("triazh.triage.MAX_CONCURRENCY", 6)
+    custom_settings = replace(settings, max_concurrency=6)
 
     async def parse_later_tickets_faster(**kwargs):
         index = int(json.loads(kwargs["input"][1]["content"])["subject"][1:])
         await asyncio.sleep(0.01 * (6 - index))
         return make_response_output()
 
-    mock_client.return_value.responses.parse = parse_later_tickets_faster
+    mock_client.responses.parse = parse_later_tickets_faster
     tickets = make_tickets(6)
-    processor = TriageProcessor(tickets, TICKET_FIELDNAMES, triaged_keys=set())
+    processor = TriageProcessor(custom_settings, mock_client, tickets, TICKET_FIELDNAMES, triaged_keys=set())
     asyncio.run(processor.triage_tickets())
 
     assert [row["ticket_id"] for row in processor.triaged] == [ticket["ticket_id"] for ticket in tickets]

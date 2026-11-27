@@ -11,13 +11,19 @@ def load_support_tickets(tickets_path: Path) -> list[dict[str, str]]:
     :param tickets_path: Path to CSV file.
     :return: List of tickets.
     """
-    with open(tickets_path, "r", encoding="UTF-8", newline="") as tickets_file:
+    with open(tickets_path, encoding="UTF-8", newline="") as tickets_file:
         tickets = list(
             csv.DictReader(tickets_file)
         )
     logger.info(f"Loaded tickets from '{tickets_path}'.")
     return tickets
 
+
+def generate_run_dir(output_path: Path, run_id: str) -> Path:
+    """Create and return a unique directory for the current run."""
+    run_dir = output_path / run_id
+    run_dir.mkdir(parents=True)
+    return run_dir
 
 def write_tickets(
         tickets: list[dict[str, str]],
