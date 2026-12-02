@@ -22,9 +22,8 @@ from triazh.manifest import (
     is_dirty,
     write_manifest,
 )
-from triazh.schema import TriageSchema
 from triazh.ticket_io import generate_run_dir, load_support_tickets, write_tickets
-from triazh.triage import TriageAborted, TriageProcessor
+from triazh.triage import TriageAbortedError, TriageProcessor, TriageSchema
 from triazh.validate import TicketValidator
 
 logger = logging.getLogger(__name__)
@@ -184,7 +183,7 @@ async def run_pipeline(mode: RunMode, input_path: Path) -> str:
                                            )
         await triage_processor.triage_tickets()
 
-    except TriageAborted as error:
+    except TriageAbortedError as error:
         record_error(manifest_state, "aborted", error)
     except Exception as error:
         record_error(manifest_state, "failed", error)

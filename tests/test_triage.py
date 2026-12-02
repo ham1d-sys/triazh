@@ -8,7 +8,7 @@ from openai import APIConnectionError
 from tenacity import wait_none
 
 from triazh.pipeline import Settings
-from triazh.triage import TriageAborted, TriageProcessor
+from triazh.triage import TriageAbortedError, TriageProcessor
 
 TICKET_FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")
 
@@ -88,7 +88,7 @@ def test_triage_tickets_abort_after_consecutive_transient_errors(
     processor = TriageProcessor(custom_settings, mock_client, make_tickets(3), TICKET_FIELDNAMES, triaged_keys=set())
     processor.triage_ticket.retry.wait = wait_none()
     mock_client.responses.parse = AsyncMock(side_effect=APIConnectionError(request=MagicMock()))
-    with pytest.raises(TriageAborted):
+    with pytest.raises(TriageAbortedError):
         asyncio.run(processor.triage_tickets())
 
     assert len(processor.needs_review) == 1, "Only the first ticket should have been attempted."

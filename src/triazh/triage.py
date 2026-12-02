@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 from logging import getLogger
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from openai import AsyncOpenAI
+from pydantic import BaseModel
 from tenacity import (
     retry,
     retry_if_exception_type,
@@ -14,18 +15,34 @@ from tenacity import (
 )
 
 from triazh.hashing import ticket_key
-from triazh.schema import TriageSchema
 
 if TYPE_CHECKING:
     from triazh.pipeline import Settings
 
 
-class TriageAborted(Exception):
+logger = getLogger(__name__)
+
+
+class TriageAbortedError(Exception):
     """Raised when triage is aborted after consecutive transient API failures."""
 
 
-logger = getLogger(__name__)
+class TriageSchema(BaseModel):
+    """Define JSON output schema"""
+    category: Literal["billing", "bug", "feature_request", "spam", "other"]
+    urgency: Literal["low", "medium", "high"]
+    model_reason: str
 
+
+class Triaged(BaseModel):
+    triage: TriageSchema
+
+
+class NeedsReview(BaseModel):
+    review_reason: str
+
+  
+TriageResult = Triaged | NeedsReview
 
 class TriageProcessor:
     """Triage tickets."""
@@ -50,7 +67,8 @@ class TriageProcessor:
         self.unattempted: list[dict[str, str]] = []
         self.triage_ticket = retry(
             retry=retry_if_exception_type(self.settings.retry_exceptions),
-            wait=wait_exponential_jitter(initial=self.settings.initial_wait, max=self.settings.max_wait),
+            wait=wait_exponential_jitter(
+                initial=self.settings.initial_wait, max=self.settings.max_wait),
             stop=stop_after_attempt(self.settings.stop_count),
             reraise=True,
         )(self._triage_ticket_once)
@@ -65,7 +83,7 @@ class TriageProcessor:
         self.needs_review.append(self._ticket_row(ticket, reason=reason))
         self._mark_attempted(ticket)
 
-    async def _triage_ticket_once(self, ticket: dict[str, str]) -> bool:
+    async def _triage_ticket_once(self, ticket: dict[str, str]) -> TriageResult:
         """Triage a single ticket using the OpenAI API."""
         response = await self.client.responses.parse(
             model=self.settings.model,
@@ -77,7 +95,8 @@ class TriageProcessor:
                 {
                     "role": "user",
                     "content": json.dumps(
-                        {name: ticket[name] for name in self.settings.llm_ticket_fields},
+                        {name: ticket[name]
+                            for name in self.settings.llm_ticket_fields},
                         ensure_ascii=False,
                     ),
                 },
@@ -90,15 +109,14 @@ class TriageProcessor:
 
             for item in output.content:
                 if item.type == "refusal":
-                    self._record_needs_review(ticket, "Refusal.")
-                    return True  # indicate processing failed
-                else:
-                    self.triaged.append(self._ticket_row(ticket, **response.output_parsed.model_dump()))
-                    self._mark_attempted(ticket)
-                    return False  # indicate processing succeeded
+                    return NeedsReview(review_reason="Refusal.")
+                if response.output_parsed is None:
+                    return NeedsReview(review_reason="No usable response.")
+                return Triaged(triage=TriageSchema(**response.output_parsed.model_dump()))
 
-        self._record_needs_review(ticket, "No usable response.")
-        return True  # indicate processing failed
+        return NeedsReview(
+            review_reason="No usable response."
+        )
 
     async def triage_tickets(self) -> None:
         """Triage tickets concurrently (at most max_concurrency API calls at a time) using the OpenAI API."""
@@ -114,7 +132,7 @@ class TriageProcessor:
                     return
 
                 try:
-                    unclassified_status = await self.triage_ticket(ticket)
+                    triage_result = await self.triage_ticket(ticket)
                 except self.settings.retry_exceptions as e:
                     unclassified_count += 1
                     self._record_needs_review(
@@ -128,7 +146,12 @@ class TriageProcessor:
                     aborted = True
                     raise
                 else:
-                    unclassified_count += unclassified_status
+                    if isinstance(triage_result, Triaged):
+                        self.triaged.append(self._ticket_row(ticket, **triage_result.triage.model_dump()))
+                        self._mark_attempted(ticket)
+                    else:
+                        unclassified_count += 1
+                        self._record_needs_review(ticket, triage_result.review_reason)
                     consecutive_failures = 0
 
         pending = []
@@ -140,10 +163,13 @@ class TriageProcessor:
 
         results = await asyncio.gather(*(triage_with_limit(ticket) for ticket in pending), return_exceptions=True)
 
-        # Tasks finish in any order; restore the input order.
         order = {ticket_key(ticket, self.ticket_fieldnames): index for index, ticket in enumerate(self.tickets)}
         for rows in (self.triaged, self.needs_review):
             rows.sort(key=lambda row: order[ticket_key(row, self.ticket_fieldnames)])
+
+        if unclassified_count:
+            logger.warning(
+                f"{unclassified_count} tickets couldn't be classified. Review them in `needs_review.csv`.")
 
         if aborted:
             self.unattempted = [
@@ -153,11 +179,9 @@ class TriageProcessor:
             ]
             unexpected_error = next(
                 (result for result in results if isinstance(result, BaseException)), None)
-            if unexpected_error:
+            if unexpected_error is not None:
                 raise unexpected_error
-            raise TriageAborted(
-                f"Hit {self.settings.abort_count} consecutive API connection, rate-limit or internal server errors")
 
-        if unclassified_count:
-            logger.warning(
-                f"{unclassified_count} tickets couldn't be classified. Review them in `needs_review.csv`.")
+            raise TriageAbortedError(
+                f"Hit {self.settings.abort_count} consecutive API connection, rate-limit or internal server errors"
+            )
