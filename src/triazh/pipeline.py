@@ -22,9 +22,10 @@ from triazh.manifest import (
     is_dirty,
     write_manifest,
 )
+from triazh.schema import TicketSchema
 from triazh.ticket_io import generate_run_dir, load_support_tickets, write_tickets
 from triazh.triage import TriageAbortedError, TriageProcessor, TriageSchema
-from triazh.validate import TicketValidator
+from triazh.validate import validate_tickets
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +59,6 @@ class Settings:
             system_prompt=(Path(__file__).resolve().parent.parent.parent /
                            "system_prompt.md").read_text(encoding="utf-8").strip()
         )
-
-
-@dataclass(frozen=True)
-class TicketSchema:
-    fieldnames: tuple[str, ...]
-    timestamp_format: str
 
 
 @dataclass
@@ -108,16 +103,6 @@ def record_error(manifest: Manifest, status: str, error: Exception) -> None:
     manifest.error = f"{type(error).__name__}: {error}"
     logger.warning("%s. Run %s.", manifest.error, status)
 
-
-def validate_tickets(tickets: list[dict[str, str]]) -> TicketValidator:
-    validator = TicketValidator(tickets, TICKET_SCHEMA)
-    validator.check_expected_fields_present_and_non_empty()
-    validator.check_ticket_unique()
-    validator.check_body_in_valid_tickets_gte_3_chars()
-    validator.check_valid_received_at_timestamp()
-    validator.check_valid_sender()
-    validator.cleanup_tickets()
-    return validator
 
 
 def write_outputs(run_path: Path, results: RunResults) -> None:
@@ -165,7 +150,7 @@ async def run_pipeline(mode: RunMode, input_path: Path) -> str:
     write_manifest(run_path, manifest_state)
 
     support_tickets = []
-    validator = None
+    invalid_tickets: list[dict[str, str]] = []
     triage_processor = None
 
     try:
@@ -174,10 +159,10 @@ async def run_pipeline(mode: RunMode, input_path: Path) -> str:
         support_tickets = load_support_tickets(input_path)
         triaged_keys = load_triaged_keys() if mode == "production" else set()
 
-        validator = validate_tickets(support_tickets)
+        valid_tickets, invalid_tickets = validate_tickets(support_tickets, TICKET_SCHEMA)
         triage_processor = TriageProcessor(settings,
                                            client,
-                                           validator.tickets,
+                                           valid_tickets,
                                            TICKET_SCHEMA.fieldnames,
                                            triaged_keys,
                                            )
@@ -190,8 +175,7 @@ async def run_pipeline(mode: RunMode, input_path: Path) -> str:
 
     finally:
         results = RunResults(
-            invalid=list(validator.invalid_tickets.values()
-                         ) if validator else [],
+            invalid=invalid_tickets,
             needs_review=triage_processor.needs_review if triage_processor else [],
             triaged=triage_processor.triaged if triage_processor else [],
             unattempted=triage_processor.unattempted if triage_processor else [],
