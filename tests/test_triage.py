@@ -8,17 +8,19 @@ from openai import APIConnectionError
 from tenacity import wait_none
 
 from triazh.pipeline import Settings
-from triazh.triage import TriageAbortedError, TriageProcessor
+from triazh.triage import AbortTracker, TriageAbortedError, TriageProcessor
 
 TICKET_FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")
 
-test_tickets = [{
-    "ticket_id": "T01",
-    "sender": "maria.k@example.com",
-    "subject": "Can't log in",
-    "body": "I get invalid credentials every time I try.",
-    "received_at": "2026-08-19 07:12:00"
-}, ]
+test_tickets = [
+    {
+        "ticket_id": "T01",
+        "sender": "maria.k@example.com",
+        "subject": "Can't log in",
+        "body": "I get invalid credentials every time I try.",
+        "received_at": "2026-08-19 07:12:00",
+    },
+]
 
 
 def make_tickets(count: int) -> list[dict[str, str]]:
@@ -49,9 +51,7 @@ def make_response_output(refusal: bool = False, fail: bool = False) -> MagicMock
     :return: A MagicMock response unless an exception is raised.
     """
     if fail:
-        raise APIConnectionError(
-            request=MagicMock()
-        )
+        raise APIConnectionError(request=MagicMock())
     content_item = MagicMock()
     content_item.type = "refusal" if refusal else "output_text"
     output = MagicMock()
@@ -151,3 +151,98 @@ def test_triage_tickets_keeps_input_order(
     asyncio.run(processor.triage_tickets())
 
     assert [row["ticket_id"] for row in processor.triaged] == [ticket["ticket_id"] for ticket in tickets]
+
+
+def test_abort_tracker_trips_only_after_consecutive_limit():
+    """Ensure AbortTracker trips only when consecutive failures reach limit."""
+    tracker = AbortTracker(limit=3)
+    assert not tracker.tripped
+
+    tracker.record_failure()
+    tracker.record_failure()
+    assert not tracker.tripped
+
+    tracker.record_failure()
+    assert tracker.tripped
+
+
+def test_abort_tracker_resets_consecutive_count_on_success():
+    """Ensure record_success resets the streak before limit is reached, without untripping once tripped."""
+    tracker = AbortTracker(limit=2)
+    tracker.record_failure()
+    tracker.record_success()
+    tracker.record_failure()
+    assert not tracker.tripped
+
+    tracker.record_failure()
+    assert tracker.tripped
+
+    tracker.record_success()
+    assert tracker.tripped
+
+
+def test_abort_tracker_trip_sets_tripped_immediately():
+    """Ensure trip() immediately trips the tracker."""
+    tracker = AbortTracker(limit=5)
+    tracker.trip()
+    assert tracker.tripped
+
+
+def test_triage_tickets_non_consecutive_transient_errors_do_not_abort(
+    settings: Settings,
+    mock_client: MagicMock,
+):
+    """Ensure a successful triage resets the consecutive transient failure streak."""
+    custom_settings = replace(settings, abort_count=2, max_concurrency=1, stop_count=1)
+    processor = TriageProcessor(custom_settings, mock_client, make_tickets(3), TICKET_FIELDNAMES, triaged_keys=set())
+    processor.triage_ticket.retry.wait = wait_none()
+    mock_client.responses.parse = AsyncMock(
+        side_effect=[
+            APIConnectionError(request=MagicMock()),
+            make_response_output(),
+            APIConnectionError(request=MagicMock()),
+        ]
+    )
+
+    asyncio.run(processor.triage_tickets())
+
+    assert len(processor.triaged) == 1
+    assert len(processor.needs_review) == 2
+    assert processor.unattempted == []
+
+
+def test_triage_tickets_unexpected_error_aborts_and_reraises(
+    settings: Settings,
+    mock_client: MagicMock,
+):
+    """Ensure an unexpected non-retryable error aborts remaining tickets, records unattempted, and reraises."""
+    custom_settings = replace(settings, abort_count=5, max_concurrency=1)
+    processor = TriageProcessor(custom_settings, mock_client, make_tickets(3), TICKET_FIELDNAMES, triaged_keys=set())
+    mock_client.responses.parse = AsyncMock(side_effect=RuntimeError("boom"))
+
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(processor.triage_tickets())
+
+    assert processor.triaged == []
+    assert processor.needs_review == []
+    assert [ticket["ticket_id"] for ticket in processor.unattempted] == ["T00", "T01", "T02"]
+
+
+def test_triage_tickets_keeps_input_order_for_needs_review(
+    settings: Settings,
+    mock_client: MagicMock,
+):
+    """Ensure needs_review results are in input order even when later tickets finish first."""
+    custom_settings = replace(settings, max_concurrency=4)
+
+    async def refuse_later_tickets_faster(**kwargs):
+        index = int(json.loads(kwargs["input"][1]["content"])["subject"][1:])
+        await asyncio.sleep(0.01 * (4 - index))
+        return make_response_output(refusal=True)
+
+    mock_client.responses.parse = refuse_later_tickets_faster
+    tickets = make_tickets(4)
+    processor = TriageProcessor(custom_settings, mock_client, tickets, TICKET_FIELDNAMES, triaged_keys=set())
+    asyncio.run(processor.triage_tickets())
+
+    assert [row["ticket_id"] for row in processor.needs_review] == [ticket["ticket_id"] for ticket in tickets]

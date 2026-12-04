@@ -7,7 +7,7 @@ from typing import Any
 from email_validator import EmailNotValidError, validate_email
 
 from triazh.formatting import strptime_format_to_iso_8601_template
-from triazh.hashing import ticket_key
+from triazh.hashing import TicketKey, ticket_key
 from triazh.schema import TicketSchema
 
 logger = logging.getLogger(__name__)
@@ -83,7 +83,7 @@ def _build_invalid_ticket(
 
 def _find_duplicates(tickets: list[dict[str, str]], fieldnames: tuple[str, ...]) -> list[bool]:
     """Identify duplicate tickets among those passing the expected-fields gate (first one wins)."""
-    seen: set[tuple[str, str]] = set()
+    seen: set[TicketKey] = set()
     duplicate_flags: list[bool] = []
     for ticket in tickets:
         if _check_expected_fields(ticket, fieldnames) is not None:

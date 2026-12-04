@@ -61,13 +61,14 @@ def is_dirty(repo: Path | str) -> bool:
 
 
 RunMode = Literal["production", "eval"]
+RunStatus = Literal["running", "aborted", "completed", "failed"]
 
 
 @dataclass
 class Manifest:
     manifest_version: int
     run_id: str
-    status: Literal["running", "aborted", "completed", "failed"]
+    status: RunStatus
     mode: RunMode
     started_at: str
     code: CodeInfo

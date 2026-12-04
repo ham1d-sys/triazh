@@ -9,7 +9,7 @@ from pathlib import Path
 
 from openai import APIConnectionError, AsyncOpenAI, InternalServerError, RateLimitError
 
-from triazh.hashing import sha256_file, sha256_text, ticket_key
+from triazh.hashing import TicketKey, sha256_file, sha256_text, ticket_key
 from triazh.manifest import (
     CodeInfo,
     ConfigInfo,
@@ -17,6 +17,7 @@ from triazh.manifest import (
     InputInfo,
     Manifest,
     RunMode,
+    RunStatus,
     get_git_sha,
     get_release_tag,
     is_dirty,
@@ -48,16 +49,16 @@ class Settings:
     stop_count: int = 6
     api_timeout_seconds: int = 10
     llm_ticket_fields: tuple[str, ...] = ("sender", "subject", "body")
-    retry_exceptions: tuple[type[BaseException], ...] = (
-        APIConnectionError, RateLimitError, InternalServerError)
+    retry_exceptions: tuple[type[BaseException], ...] = (APIConnectionError, RateLimitError, InternalServerError)
 
     @classmethod
     def from_environment(cls):
         return cls(
             openai_api_key=os.environ["OPENAI_API_KEY"],
             model=os.getenv("TRIAZH_MODEL", cls.model),
-            system_prompt=(Path(__file__).resolve().parent.parent.parent /
-                           "system_prompt.md").read_text(encoding="utf-8").strip()
+            system_prompt=(Path(__file__).resolve().parent.parent.parent / "system_prompt.md")
+            .read_text(encoding="utf-8")
+            .strip(),
         )
 
 
@@ -75,9 +76,9 @@ TICKET_SCHEMA = TicketSchema(
 )
 
 
-def load_triaged_keys() -> set[tuple[str, str]]:
+def load_triaged_keys() -> set[TicketKey]:
     """Collect ticket keys (id + content hash) from triaged.csv files in past run directories."""
-    triaged_keys: set[tuple[str, str]] = set()
+    triaged_keys: set[TicketKey] = set()
 
     for triaged_file_path in OUTPUT_PATH.glob("*/triaged.csv"):
         with open(
@@ -85,10 +86,7 @@ def load_triaged_keys() -> set[tuple[str, str]]:
             encoding="UTF-8",
             newline="",
         ) as triaged_file:
-            triaged_keys.update(
-                ticket_key(ticket, TICKET_SCHEMA.fieldnames)
-                for ticket in csv.DictReader(triaged_file)
-            )
+            triaged_keys.update(ticket_key(ticket, TICKET_SCHEMA.fieldnames) for ticket in csv.DictReader(triaged_file))
 
     return triaged_keys
 
@@ -97,12 +95,11 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def record_error(manifest: Manifest, status: str, error: Exception) -> None:
+def record_error(manifest: Manifest, status: RunStatus, error: Exception) -> None:
     """Mark the run with a status and the error that caused it."""
     manifest.status = status
     manifest.error = f"{type(error).__name__}: {error}"
     logger.warning("%s. Run %s.", manifest.error, status)
-
 
 
 def write_outputs(run_path: Path, results: RunResults) -> None:
@@ -154,18 +151,18 @@ async def run_pipeline(mode: RunMode, input_path: Path) -> str:
     triage_processor = None
 
     try:
-        client = AsyncOpenAI(api_key=settings.openai_api_key,
-                             timeout=settings.api_timeout_seconds, max_retries=0)
+        client = AsyncOpenAI(api_key=settings.openai_api_key, timeout=settings.api_timeout_seconds, max_retries=0)
         support_tickets = load_support_tickets(input_path)
         triaged_keys = load_triaged_keys() if mode == "production" else set()
 
         valid_tickets, invalid_tickets = validate_tickets(support_tickets, TICKET_SCHEMA)
-        triage_processor = TriageProcessor(settings,
-                                           client,
-                                           valid_tickets,
-                                           TICKET_SCHEMA.fieldnames,
-                                           triaged_keys,
-                                           )
+        triage_processor = TriageProcessor(
+            settings,
+            client,
+            valid_tickets,
+            TICKET_SCHEMA.fieldnames,
+            triaged_keys,
+        )
         await triage_processor.triage_tickets()
 
     except TriageAbortedError as error:
@@ -189,17 +186,9 @@ async def run_pipeline(mode: RunMode, input_path: Path) -> str:
             unattempted=len(results.unattempted),
         )
         manifest_state.counts = counts
-        manifest_state.needs_review_breakdown = dict(
-            Counter(ticket["reason"] for ticket in results.needs_review)
-        )
+        manifest_state.needs_review_breakdown = dict(Counter(ticket["reason"] for ticket in results.needs_review))
 
-        accounted = (
-            counts.invalid
-            + counts.skipped
-            + counts.triaged
-            + counts.needs_review
-            + counts.unattempted
-        )
+        accounted = counts.invalid + counts.skipped + counts.triaged + counts.needs_review + counts.unattempted
         if manifest_state.status != "failed" and accounted != counts.loaded:
             logger.warning(
                 "Count mismatch: loaded %d tickets but accounted for %d tickets.",
