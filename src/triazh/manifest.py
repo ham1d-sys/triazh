@@ -60,7 +60,6 @@ def is_dirty(repo: Path | str) -> bool:
     return bool(git("status", "--porcelain", repo=repo))
 
 
-RunMode = Literal["production", "eval"]
 RunStatus = Literal["running", "aborted", "completed", "failed"]
 
 
@@ -69,7 +68,6 @@ class Manifest:
     manifest_version: int
     run_id: str
     status: RunStatus
-    mode: RunMode
     started_at: str
     code: CodeInfo
     config: ConfigInfo

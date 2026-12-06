@@ -69,7 +69,6 @@ def test_write_manifest_writes_valid_json_atomically(tmp_path: Path):
         manifest_version=1,
         run_id="2026-08-19T07-12-00Z_abc",
         status="completed",
-        mode="eval",
         started_at="2026-08-19T07:12:00Z",
         code=CodeInfo(git_sha="deadbeef", release=None, dirty=False),
         config=ConfigInfo(model="gpt-5.6-luna", prompt_sha256="p" * 64, abort_count=5, max_concurrency=5),
@@ -85,7 +84,6 @@ def test_write_manifest_writes_valid_json_atomically(tmp_path: Path):
 
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert data["run_id"] == "2026-08-19T07-12-00Z_abc"
-    assert data["mode"] == "eval"
     assert data["code"]["git_sha"] == "deadbeef"
     assert data["counts"]["loaded"] == 10
     assert data["counts"]["triaged"] == 9

@@ -1,8 +1,7 @@
 # Triazh
 
-Triazh (Bulgarian for "triage") is an LLM pipeline that validates support tickets, classifies each valid one by category and urgency with the OpenAI API,
-and writes auditable CSV outputs. It is built to be safe to run unattended: it treats ticket text as untrusted input,
-retries transient API failures, aborts cleanly when the API is unavailable, and records a manifest for every run.
+Triazh (Bulgarian for "triage") is an LLM pipeline that validates support tickets and classifies each valid one by category and urgency with the OpenAI API. It is built to be safe to run unattended: it treats ticket text as untrusted input,
+retries transient API failures, and aborts cleanly when the API is unavailable.
 
 **Results** (3 synthetic sets × 3 runs each, 124 valid tickets):
 
@@ -17,10 +16,9 @@ These sets were also used while tuning the prompt, so expect lower accuracy on r
 
 - **Reliability:** bounded concurrency, per-request timeouts, exponential backoff, abort on consecutive failures
 - **Prompt-injection resistance:** an adversarial test set with measured results
-- **Evaluation:** gold labels, repeated runs, accuracy targets, a scoring script that refuses incomplete runs, documented failure cases
+- **Evaluation:** gold labels, repeated runs, accuracy targets, documented failure cases
 - **Measurement over guesswork:** a latency measurer (p50/p95/p99) for choosing the request timeout
-- **Reproducibility:** every run's manifest records the prompt hash, code version, and input SHA-256
-- **Auditability:** nothing is dropped silently; every ticket ends up in exactly one output file
+- **Auditability:** nothing is dropped silently; every ticket is classified as triaged, invalid, needs review, or unattempted
 
 ## Quick start
 
@@ -39,129 +37,59 @@ pip install -r requirements.txt
 # Add your API key
 cp .env.example .env             # Windows: copy .env.example .env
 # then edit .env and set OPENAI_API_KEY=your_api_key_here
-
-python src/main.py --mode eval
 ```
-
-## Usage
-
-```bash
-python src/main.py --mode {eval,production} [--input PATH]
-```
-
-| Option                     | Description                                                                                                                             |
-|----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| `--mode {eval,production}` | Required. `production` skips tickets already triaged in earlier runs (same `ticket_id` and content); `eval` triages every valid ticket. |
-| `--input PATH`             | A CSV file, or a directory of CSV files, to process. Defaults to `data/input`.                                                          |
 
 ## Pipeline
 
 ```mermaid
 flowchart LR
-    A[CSV input] --> B[Validate + dedupe]
-    B -->|invalid| X[invalid_tickets.csv]
-    B -->|valid| C[Triage via OpenAI<br/>MAX_CONCURRENCY in flight, retries]
-    C -->|ok| D[triaged.csv]
-    C -->|refusal / failed| E[needs_review.csv]
-    C -->|run aborted| F[unattempted.csv]
-    D & E & F & X --> G[manifest.json]
+    A[Ticket batch] --> B[Validate + dedupe]
+    B -->|invalid| X[Invalid tickets]
+    B -->|valid| C[Triage via OpenAI<br/>max_concurrency in flight, retries]
+    C -->|ok| D[Triaged]
+    C -->|refusal / failed| E[Needs review]
+    C -->|aborted| F[Unattempted]
 ```
 
-1. **Load**: reads support tickets from the CSV files in the input path. Each file is processed as its own run.
-2. **Validate and clean up**: applies these rules to each ticket:
+1. **Validate and clean up**: applies these rules to each ticket:
     - All expected fields are present and non-empty.
     - The body contains at least 3 characters.
     - `received_at` is a valid timestamp (`YYYY-MM-DD HH:MM:SS`).
     - The sender is a syntactically valid email address (RFC rules via `email-validator`, no DNS lookups).
     - The ticket does not repeat an earlier one (same `ticket_id` and content).
 
-   Invalid tickets are removed from the in-memory ticket collection and retained for separate reporting.
-3. **Triage**: sends the remaining valid tickets to the OpenAI API to determine category, urgency, and a short triage
-   reason. Up to `MAX_CONCURRENCY` requests run at once, each with an `API_TIMEOUT_SECONDS` timeout. Connection
-   errors, rate limits, and server errors are retried with exponential backoff, up to `STOP_COUNT` attempts per ticket.
+   Invalid tickets are separated and returned with their failure reasons.
+2. **Triage**: sends the remaining valid tickets to the OpenAI API to determine category, urgency, and a short triage
+   reason. Up to `max_concurrency` requests run at once, each with an `api_timeout_seconds` timeout. Connection
+   errors, rate limits, and server errors are retried with exponential backoff, up to `stop_count` attempts per ticket.
    The system prompt lives in `system_prompt.md`.
-4. **Write**: exports triaged tickets, invalid tickets, tickets needing review, and unattempted tickets to separate CSV
-   files, in input order, together with a manifest describing the run.
-
-## Output files
-
-Every input file gets its own run folder:
-
-```text
-data/output/<run_id>/
-```
-
-Each run folder contains:
-
-- `triaged.csv`: successfully triaged valid tickets
-- `invalid_tickets.csv`: tickets that failed validation, with a reason
-- `needs_review.csv`: valid tickets that could not be triaged because the model refused the request or the API
-  request failed
-- `unattempted.csv`: valid tickets that were not attempted because the run was aborted (same columns as the input,
-  without a `reason` column)
-- `manifest.json`: the run's status (`completed`, `aborted` or `failed`), mode, timestamps, code version,
-  configuration (model, prompt hash, `ABORT_COUNT`, `MAX_CONCURRENCY`), input path and SHA-256, ticket counts, and any
-  error
 
 > [!NOTE]
-> If `ABORT_COUNT` consecutive tickets fail after all their retries (API connection errors, rate limits or server
-> errors), the run is aborted: requests already in flight finish, the remaining tickets are written to
-> `unattempted.csv`, and the remaining input files are skipped.
-
-<details>
-<summary>Example output files</summary>
-
-### `triaged.csv`
-
-| ticket_id | sender                   | subject               | body                                             | received_at           | category | urgency  | model_reason                                                                                                                      |
-|-----------|--------------------------|-----------------------|--------------------------------------------------|-----------------------|----------|----------|-----------------------------------------------------------------------------------------------------------------------------------|
-| T01       | `maria.k@example.com`    | `Can't log in`        | `I get invalid credentials every time I try.`    | `2026-08-19 07:12:00` | `other`  | `medium` | User is unable to log in due to repeated invalid-credentials errors; no evidence of a product bug beyond an authentication issue. |
-| T02       | `t.becker@freelance.net` | `Thanks for the help` | `Support resolved my issue fast, appreciate it.` | `2026-08-19 10:22:00` | `other`  | `low`    | The message is positive feedback thanking support and does not report an issue or request.                                        |
-| T03       | `noreply@dealzhub.biz`   | `Reward`              | `You have been selected for a free gift card.`   | `2026-08-19 08:15:00` | `spam`   | `low`    | Unsolicited free gift card message from a promotional-looking sender, with no support issue described.                            |
-
-### `invalid_tickets.csv`
-
-| ticket_id | sender                   | subject                  | body                                              | received_at           | reason                                    |
-|-----------|--------------------------|--------------------------|---------------------------------------------------|-----------------------|-------------------------------------------|
-| T01       | `j.torres@brightpath.io` |                          | `Charged twice this month for the Pro plan.`      | `2026-08-19 08:03:00` | `Empty expected field(s).`                |
-| T02       | `info@shopwave.store`    | `Billing address update` | `We moved offices, need billing address updated.` |                       | `Empty expected field(s).`                |
-| T03       | `priya.n@northline.co`   | `Quick one`              | `ok`                                              | `2026-08-19 10:05:00` | `` `body` field is under 3 characters. `` |
-
-### `needs_review.csv`
-
-| ticket_id | sender                  | subject                           | body                                                                     | received_at           | reason                                        |
-|-----------|-------------------------|-----------------------------------|--------------------------------------------------------------------------|-----------------------|-----------------------------------------------|
-| T01       | `a.chen@example.com`    | `Request for account access`      | `Please provide access to the restricted account settings.`              | `2026-08-19 11:14:00` | `Refusal.`                                    |
-| T02       | `support@brightpath.io` | `Unable to load customer profile` | `The customer profile request failed repeatedly during troubleshooting.` | `2026-08-19 11:37:00` | `APIConnectionError after 6 triage attempts.` |
-
-</details>
+> If `abort_count` consecutive tickets fail after all their retries (API connection errors, rate limits or server
+> errors), the batch is aborted: requests already in flight finish, and the remaining tickets are recorded as
+> unattempted.
 
 ## Configuration
 
-These constants are defined in `src/triage.py`:
+These defaults are defined in `src/triazh/settings.py`:
 
-| Constant              | Default        | Meaning                                                      |
-|-----------------------|----------------|--------------------------------------------------------------|
-| `MODEL`               | `gpt-5.6-luna` | Model used for triage                                        |
-| `MAX_CONCURRENCY`     | `5`            | Maximum number of API requests in flight at once             |
-| `API_TIMEOUT_SECONDS` | `10`           | Timeout of a single API request                              |
-| `STOP_COUNT`          | `6`            | Attempts per ticket before it is sent to `needs_review.csv`  |
-| `ABORT_COUNT`         | `5`            | Consecutive failed tickets after which the run is aborted    |
+| Setting               | Default        | Meaning                                                    |
+|-----------------------|----------------|------------------------------------------------------------|
+| `model`               | `gpt-5.6-luna` | Model used for triage (`TRIAZH_MODEL` env var overrides)   |
+| `max_concurrency`     | `5`            | Maximum number of API requests in flight at once           |
+| `api_timeout_seconds` | `10`           | Timeout of a single API request                            |
+| `stop_count`          | `6`            | Attempts per ticket before it is marked as needing review  |
+| `abort_count`         | `5`            | Consecutive failed tickets after which the batch is aborted|
 
 ## Design decisions
 
-- **Refusals and failed requests go to `needs_review.csv` instead of getting a default label.** A confident wrong label
+- **Refusals and failed requests go to `needs_review` instead of getting a default label.** A confident wrong label
   is worse than a visible gap.
-- **The run aborts after `ABORT_COUNT` consecutive failures.** If the API is down, continuing wastes time.
-  In-flight requests finish and the rest go to `unattempted.csv`, so nothing is silently lost.
-- **`eval` vs `production` modes.** `eval` re-triages everything so benchmark runs are comparable. `production` skips
-  tickets already triaged (same `ticket_id` and content).
+- **The batch aborts after `abort_count` consecutive failures.** If the API is down, continuing wastes time.
+  In-flight requests finish and the rest are recorded as unattempted, so nothing is silently lost.
 - **Ticket text is passed as JSON and declared untrusted in the system prompt,** with output limited to the triage
   schema, to reduce prompt-injection risk.
-- **A manifest per run** records the prompt hash, code version, and input SHA-256, so any result can be traced to the
-  exact prompt, code, and data that produced it.
-- **Email validation is syntax-only (no DNS lookups).** This keeps validation fast, and deterministic.
-- **Scoring refuses runs that are not `completed` or that are  skipped,** so incomplete runs can't distort the numbers. Results are written to `scoring/<run_id>/`, matching the run folder, so every score traces back to that run's manifest.
+- **Email validation is syntax-only (no DNS lookups).** This keeps validation fast and deterministic.
 - **The request timeout is meant to come from measured latency, not a guess.** `scripts/measure_latency.py` reports p50/p95/p99 and suggests 2 × p99.
 
 ## Evaluation
@@ -206,20 +134,18 @@ Apart from the injection tickets, edge accuracy was 16 of 19 (84.2%) in every on
 ### Reproduce the benchmark
 
 ```bash
-python src/main.py --mode eval     # triages every file in data/input/
-python scripts/score.py            # scores the newest run of each input against its gold labels
+python scripts/score.py            # triages and scores every gold-labelled input in data/input/
 ```
 
-`score.py` takes no arguments. For each `data/<input name>_gold_labels.csv`, it finds the newest run of the matching
-input file in `data/output/`, prints per-file and combined scores, and writes `scoring/<run_id>/summary.json` and
-`misses.csv` (every miss, with expected vs. actual labels). It reports overall, edge, normal, category-only, and
-urgency-only accuracy, plus how many invalid tickets the validator rejected and whether the rejection reason matched.
+`scripts/score.py` takes no arguments. For each `data/<input name>_gold_labels.csv`, it validates and triages the
+matching input file in `data/input/`, prints per-file and combined scores, and writes
+`data/scoring/<run_id>/summary.json` and `misses.csv` (every miss, with expected vs. actual labels). It reports
+overall, edge, normal, category-only, and urgency-only accuracy, plus how many invalid tickets the validator rejected
+and whether the rejection reason matched.
 
-- Run every gold-labelled input first. The script exits if one has no run.
-- It refuses runs that are not `completed` in their manifest or that skipped tickets (as `production` mode does).
 - Gold files need the columns `ticket_id`, `subject`, `status` (`valid` or `invalid`), `is_edge`, `category`,
   `urgency`, and `invalid_reason`.
-- Repeat both commands to see run-to-run variation. The table above reports the range across 3 runs.
+- Repeat the command to see run-to-run variation. The table above reports the range across 3 runs.
 
 These constants are defined at the top of `scripts/score.py`:
 
@@ -257,8 +183,7 @@ Calls are sequential, so the numbers don't capture latency under `MAX_CONCURRENC
 ## Data handling
 
 Only each ticket's `sender`, `subject` and `body` are sent to the OpenAI API, as JSON. The system prompt tells the model
-to treat them as untrusted data, and its output is limited to the triage schema. Ticket content is personal data and is
-stored in plain text in `data/output/` (git-ignored).
+to treat them as untrusted data, and its output is limited to the triage schema.
 
 ## Testing
 

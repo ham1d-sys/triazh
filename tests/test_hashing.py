@@ -1,9 +1,6 @@
 import hashlib
-from pathlib import Path
 
-import pytest
-
-from triazh.hashing import sha256_file, sha256_text, ticket_key
+from triazh.hashing import sha256_text, ticket_key
 
 FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")
 
@@ -12,17 +9,6 @@ def test_sha256_text_matches_hashlib():
     expected = hashlib.sha256(b"hello world").hexdigest()
     assert sha256_text("hello world") == expected
     assert sha256_text("hello world") != sha256_text("hello world!")
-
-
-def test_sha256_file_matches_content_digest(tmp_path: Path):
-    file_path = tmp_path / "sample.txt"
-    file_path.write_text("line1\nline2\n", encoding="utf-8")
-    assert sha256_file(file_path) == sha256_text("line1\nline2\n")
-
-
-def test_sha256_file_missing_raises_file_not_found(tmp_path: Path):
-    with pytest.raises(FileNotFoundError):
-        sha256_file(tmp_path / "does_not_exist.txt")
 
 
 def test_ticket_key_identifies_id_and_content_and_ignores_extra_fields():

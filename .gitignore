@@ -10,6 +10,4 @@ __pycache__/
 build/
 dist/
 data/scoring
-data/output/*
-!data/output/.gitignore
 ty.toml
