@@ -1,13 +1,12 @@
 import csv
 import logging
-import os
 import uuid
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from openai import APIConnectionError, AsyncOpenAI, InternalServerError, RateLimitError
+from openai import AsyncOpenAI
 
 from triazh.hashing import TicketKey, sha256_file, sha256_text, ticket_key
 from triazh.manifest import (
@@ -24,6 +23,7 @@ from triazh.manifest import (
     write_manifest,
 )
 from triazh.schema import TicketSchema
+from triazh.settings import Settings
 from triazh.ticket_io import generate_run_dir, load_support_tickets, write_tickets
 from triazh.triage import TriageAbortedError, TriageProcessor, TriageSchema
 from triazh.validate import validate_tickets
@@ -35,31 +35,6 @@ MANIFEST_VERSION = 1
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 INPUT_PATH = PROJECT_ROOT / "data" / "input"
 OUTPUT_PATH = PROJECT_ROOT / "data" / "output"
-
-
-@dataclass(frozen=True)
-class Settings:
-    openai_api_key: str
-    system_prompt: str
-    model: str = "gpt-5.6-luna"
-    max_concurrency: int = 5
-    abort_count: int = 5
-    initial_wait: int = 1
-    max_wait: int = 10
-    stop_count: int = 6
-    api_timeout_seconds: int = 10
-    llm_ticket_fields: tuple[str, ...] = ("sender", "subject", "body")
-    retry_exceptions: tuple[type[BaseException], ...] = (APIConnectionError, RateLimitError, InternalServerError)
-
-    @classmethod
-    def from_environment(cls):
-        return cls(
-            openai_api_key=os.environ["OPENAI_API_KEY"],
-            model=os.getenv("TRIAZH_MODEL", cls.model),
-            system_prompt=(Path(__file__).resolve().parent.parent.parent / "system_prompt.md")
-            .read_text(encoding="utf-8")
-            .strip(),
-        )
 
 
 @dataclass

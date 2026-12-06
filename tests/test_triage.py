@@ -7,7 +7,7 @@ import pytest
 from openai import APIConnectionError
 from tenacity import wait_none
 
-from triazh.pipeline import Settings
+from triazh.settings import Settings
 from triazh.triage import AbortTracker, TriageAbortedError, TriageProcessor
 
 TICKET_FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")

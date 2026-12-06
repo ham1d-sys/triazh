@@ -3,6 +3,7 @@
 Run from the repo root (uses real API calls and your OPENAI_API_KEY):
     python scripts/measure_latency.py --passes 3
 """
+
 import argparse
 import asyncio
 import math
@@ -72,8 +73,10 @@ def main():
         sys.exit("No successful calls to report on.")
     durations.sort()
     print(f"\ncalls: {len(durations)} ok, {len(errors)} errors")
-    print(f"p50 {statistics.median(durations):.2f}s | p95 {percentile(durations, 95):.2f}s | "
-          f"p99 {percentile(durations, 99):.2f}s | max {durations[-1]:.2f}s")
+    print(
+        f"p50 {statistics.median(durations):.2f}s | p95 {percentile(durations, 95):.2f}s | "
+        f"p99 {percentile(durations, 99):.2f}s | max {durations[-1]:.2f}s"
+    )
     if len(durations) < 100:
         print("note: under 100 samples, so p99 is effectively the max")
     print(f"suggested timeout (2 x p99): {math.ceil(2 * percentile(durations, 99))}s")

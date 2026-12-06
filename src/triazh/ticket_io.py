@@ -12,9 +12,7 @@ def load_support_tickets(tickets_path: Path) -> list[dict[str, str]]:
     :return: List of tickets.
     """
     with open(tickets_path, encoding="UTF-8", newline="") as tickets_file:
-        tickets = list(
-            csv.DictReader(tickets_file)
-        )
+        tickets = list(csv.DictReader(tickets_file))
     logger.info(f"Loaded tickets from '{tickets_path}'.")
     return tickets
 
@@ -25,12 +23,13 @@ def generate_run_dir(output_path: Path, run_id: str) -> Path:
     run_dir.mkdir(parents=True)
     return run_dir
 
+
 def write_tickets(
-        tickets: list[dict[str, str]],
-        ticket_fieldnames: tuple[str, ...],
-        run_path: Path,
-        filename: str,
-        extra_fieldnames: tuple[str, ...] = (),
+    tickets: list[dict[str, str]],
+    ticket_fieldnames: tuple[str, ...],
+    run_path: Path,
+    filename: str,
+    extra_fieldnames: tuple[str, ...] = (),
 ) -> None:
     """Write tickets to a CSV file."""
     output_path = run_path / filename

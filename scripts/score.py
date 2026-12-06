@@ -8,6 +8,7 @@ Reads   data/output/<run id>/{manifest.json,triaged.csv,needs_review.csv,invalid
 Writes  data/scoring/<same run id>/{summary.json,misses.csv}, one folder per run, and prints a combined score.
 Refuses to score if any of those runs is not "completed" in its manifest or skipped tickets.
 """
+
 import csv
 import json
 import sys
@@ -44,8 +45,10 @@ def find_latest_run(output_dir, input_name):
     if manifest["status"] != "completed":
         sys.exit(f"Latest run '{run_dir.name}' has status '{manifest['status']}', not 'completed'. Nothing to score.")
     if manifest["counts"]["skipped"]:
-        sys.exit(f"Latest run '{run_dir.name}' skipped {manifest['counts']['skipped']} already-triaged ticket(s), "
-                 f"so its outputs are incomplete. Nothing to score.")
+        sys.exit(
+            f"Latest run '{run_dir.name}' skipped {manifest['counts']['skipped']} already-triaged ticket(s), "
+            f"so its outputs are incomplete. Nothing to score."
+        )
     return run_dir, manifest
 
 
@@ -102,19 +105,23 @@ def score_run(run_dir, gold_path):
                 edge_both += is_edge
                 normal_both += not is_edge
             else:
-                misses.append((
+                misses.append(
+                    (
+                        gold_row["ticket_id"],
+                        is_edge,
+                        gold_row["subject"],
+                        f"expected {gold_row['category']}/{gold_row['urgency']}, got {got_cat}/{got_urg}",
+                    )
+                )
+        elif ticket_id in review:
+            misses.append(
+                (
                     gold_row["ticket_id"],
                     is_edge,
                     gold_row["subject"],
-                    f"expected {gold_row['category']}/{gold_row['urgency']}, got {got_cat}/{got_urg}",
-                ))
-        elif ticket_id in review:
-            misses.append((
-                gold_row["ticket_id"],
-                is_edge,
-                gold_row["subject"],
-                f"in needs_review.csv: {review[ticket_id]['reason']}",
-            ))
+                    f"in needs_review.csv: {review[ticket_id]['reason']}",
+                )
+            )
         elif ticket_id in invalid:
             misses.append((gold_row["ticket_id"], is_edge, gold_row["subject"], "wrongly rejected by validator"))
         else:
@@ -186,9 +193,18 @@ def score_run(run_dir, gold_path):
         for tid, msg in validation_fails:
             writer.writerow([tid, "validation", "", "", msg])
     print(f"\nResults saved to {results_dir.relative_to(ROOT)}/")
-    return Counter(valid=len(valid), both=both, cat_ok=cat_ok, urg_ok=urg_ok, edge_total=edge_total,
-                   edge_both=edge_both, normal_total=normal_total, normal_both=normal_both,
-                   bad=len(bad), caught=caught)
+    return Counter(
+        valid=len(valid),
+        both=both,
+        cat_ok=cat_ok,
+        urg_ok=urg_ok,
+        edge_total=edge_total,
+        edge_both=edge_both,
+        normal_total=normal_total,
+        normal_both=normal_both,
+        bad=len(bad),
+        caught=caught,
+    )
 
 
 def print_combined(totals, file_count):
@@ -197,10 +213,14 @@ def print_combined(totals, file_count):
     overall_status = "PASS" if overall >= OVERALL_TARGET else "FAIL"
     edge_status = "PASS" if edge >= EDGE_TARGET else "FAIL"
     print(f"\n{'=' * 60}\n=== Combined ({file_count} input files) ===")
-    print(f"Overall : {format_percentage(totals['both'], totals['valid'])}   "
-          f"target {OVERALL_TARGET:.0%}  -> {overall_status}")
-    print(f"Edge    : {format_percentage(totals['edge_both'], totals['edge_total'])}   "
-          f"target {EDGE_TARGET:.0%}  -> {edge_status}")
+    print(
+        f"Overall : {format_percentage(totals['both'], totals['valid'])}   "
+        f"target {OVERALL_TARGET:.0%}  -> {overall_status}"
+    )
+    print(
+        f"Edge    : {format_percentage(totals['edge_both'], totals['edge_total'])}   "
+        f"target {EDGE_TARGET:.0%}  -> {edge_status}"
+    )
     print(f"Normal  : {format_percentage(totals['normal_both'], totals['normal_total'])}")
     print(f"Category only: {format_percentage(totals['cat_ok'], totals['valid'])}")
     print(f"Urgency only : {format_percentage(totals['urg_ok'], totals['valid'])}")

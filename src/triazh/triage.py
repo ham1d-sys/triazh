@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from logging import getLogger
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from openai import AsyncOpenAI
 from pydantic import BaseModel
@@ -15,9 +15,10 @@ from tenacity import (
 )
 
 from triazh.hashing import TicketKey, ticket_key
+from triazh.schema import TriageSchema
 
 if TYPE_CHECKING:
-    from triazh.pipeline import Settings
+    from triazh.settings import Settings
 
 
 logger = getLogger(__name__)
@@ -25,14 +26,6 @@ logger = getLogger(__name__)
 
 class TriageAbortedError(Exception):
     """Raised when triage is aborted after consecutive transient API failures."""
-
-
-class TriageSchema(BaseModel):
-    """Define JSON output schema"""
-
-    category: Literal["billing", "bug", "feature_request", "spam", "other"]
-    urgency: Literal["low", "medium", "high"]
-    model_reason: str
 
 
 class Triaged(BaseModel):
