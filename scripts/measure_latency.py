@@ -6,26 +6,45 @@ Run from the repo root (uses real API calls and your OPENAI_API_KEY):
 
 import argparse
 import asyncio
+import csv
 import math
 import statistics
 import sys
 import time
 from pathlib import Path
 
+from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
-from triazh.pipeline import Settings
-from triazh.ticket_io import load_support_tickets
+from triazh.settings import Settings
 from triazh.triage import TriageProcessor
 
 ROOT = Path(__file__).resolve().parent.parent
+TICKET_FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")
+
+
+def load_tickets_csv(path: Path) -> list[dict[str, str]]:
+    with open(path, encoding="utf-8", newline="") as tickets_file:
+        return list(csv.DictReader(tickets_file))
 
 
 def percentile(sorted_values: list[float], p: float) -> float:
     return sorted_values[min(len(sorted_values) - 1, math.ceil(p / 100 * len(sorted_values)) - 1)]
 
 
-async def measure(processor, tickets, passes, durations, errors):
+async def measure(
+    tickets: list[dict[str, str]],
+    passes: int,
+    durations: list[float],
+    errors: list[str],
+) -> None:
+    settings = Settings.from_environment()
+    client = AsyncOpenAI(
+        api_key=settings.openai_api_key,
+        timeout=settings.api_timeout_seconds,
+        max_retries=0,
+    )
+    processor = TriageProcessor(settings, client, tickets, TICKET_FIELDNAMES)
     single_call = processor.triage_ticket.__wrapped__  # skip tenacity so retries don't skew timings
     total = passes * len(tickets)
     calls = (ticket for _ in range(passes) for ticket in tickets)
@@ -42,30 +61,18 @@ async def measure(processor, tickets, passes, durations, errors):
         print(f"{durations[-1]:.2f}s")
 
 
-def main():
+def main() -> None:
+    load_dotenv()
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, default=ROOT / "data" / "input" / "support_tickets_test.csv")
     parser.add_argument("--passes", type=int, default=3, help="times to run the whole file")
     args = parser.parse_args()
 
-    tickets = load_support_tickets(args.input)
-    settings = Settings.from_environment()
-    client = AsyncOpenAI(
-        api_key=settings.openai_api_key,
-        timeout=settings.api_timeout_seconds,
-        max_retries=0,
-    )
-    processor = TriageProcessor(
-        settings,
-        client,
-        tickets,
-        ("ticket_id", "sender", "subject", "body", "received_at"),
-        set(),
-    )
-
-    durations, errors = [], []
+    tickets = load_tickets_csv(args.input)
+    durations: list[float] = []
+    errors: list[str] = []
     try:
-        asyncio.run(measure(processor, tickets, args.passes, durations, errors))
+        asyncio.run(measure(tickets, args.passes, durations, errors))
     except KeyboardInterrupt:
         print("\ninterrupted, reporting what was collected so far")
 

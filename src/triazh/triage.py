@@ -72,13 +72,13 @@ class TriageProcessor:
         client: AsyncOpenAI,
         tickets: list[dict[str, str]],
         ticket_fieldnames: tuple[str, ...],
-        triaged_keys: set[TicketKey],
+        triaged_keys: set[TicketKey] | None = None,
     ):
         self.settings = settings
         self.client = client
         self.tickets = tickets
         self.ticket_fieldnames = ticket_fieldnames
-        self.triaged_keys = triaged_keys
+        self.triaged_keys = triaged_keys if triaged_keys is not None else set()
         self.triaged: list[dict[str, str]] = []
         self.needs_review: list[dict[str, str]] = []
         self.skipped = 0
@@ -169,7 +169,7 @@ class TriageProcessor:
     async def triage_tickets(self) -> None:
         """Triage tickets concurrently (at most max_concurrency API calls at a time) using the OpenAI API."""
         pending = self._split_pending()
-        semaphore = asyncio.Semaphore(self.settings.max_concurrency)
+        semaphore = self.settings.semaphore
         tracker = AbortTracker(self.settings.abort_count)
 
         async def triage_with_limit(ticket: dict[str, str]) -> None:
@@ -201,9 +201,7 @@ class TriageProcessor:
         self._sort_in_input_order()
 
         if self.needs_review:
-            logger.warning(
-                f"{len(self.needs_review)} tickets couldn't be classified. Review them in `needs_review.csv`."
-            )
+            logger.warning(f"{len(self.needs_review)} tickets couldn't be classified and need review.")
 
         if tracker.tripped:
             self._finish_aborted(pending, results)

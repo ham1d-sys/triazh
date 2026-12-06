@@ -1,91 +1,85 @@
-"""Score the latest pipeline runs against the gold labels.
+"""Run batch triage on gold-labelled input CSVs and score against gold labels.
 
 Run from anywhere, no arguments:  python scripts/score.py
 Gold labels:  data/<input file name>_gold_labels.csv, one per input file (e.g. support_tickets_test.csv
               is scored with data/support_tickets_test_gold_labels.csv).
-Reads   data/output/<run id>/{manifest.json,triaged.csv,needs_review.csv,invalid_tickets.csv}
-        (newest run of each input file that has gold labels)
-Writes  data/scoring/<same run id>/{summary.json,misses.csv}, one folder per run, and prints a combined score.
-Refuses to score if any of those runs is not "completed" in its manifest or skipped tickets.
+Reads   data/input/<input file name>.csv and data/<input file name>_gold_labels.csv
+Writes  data/scoring/<timestamp>_<input stem>/{summary.json,misses.csv}, one folder per input, and prints a
+        combined score.
 """
 
+import asyncio
 import csv
 import json
 import sys
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
+
+from dotenv import load_dotenv
+from openai import AsyncOpenAI
+
+from triazh.schema import TicketSchema
+from triazh.settings import Settings
+from triazh.triage import TriageAbortedError, TriageProcessor
+from triazh.validate import validate_tickets
 
 OVERALL_TARGET = 0.90
 EDGE_TARGET = 0.80
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
+INPUT_DIR = DATA_DIR / "input"
 GOLD_SUFFIX = "_gold_labels.csv"
-OUTPUT_DIR = ROOT / "data" / "output"
-SCORING_DIR = ROOT / "data" / "scoring"
+SCORING_DIR = DATA_DIR / "scoring"
+
+TICKET_SCHEMA = TicketSchema(
+    fieldnames=("ticket_id", "sender", "subject", "body", "received_at"),
+    timestamp_format="%Y-%m-%d %H:%M:%S",
+)
 
 
-def ticket_id_key(row):
+def ticket_id_key(row: dict[str, str]) -> str:
     """Match tickets across files by ticket_id."""
     return str(row.get("ticket_id", ""))
 
 
-def find_latest_run(output_dir, input_name):
-    """Return (run folder, manifest) of the newest run of input_name, refusing runs that can't be scored fairly."""
-    runs = []
-    for manifest_path in output_dir.glob("*/manifest.json"):
-        with open(manifest_path, encoding="utf-8") as manifest_file:
-            manifest = json.load(manifest_file)
-        if Path(manifest["input"]["path"]).name == input_name:
-            runs.append((manifest_path.parent, manifest))
-    if not runs:
-        sys.exit(f"No runs of {input_name} found in {output_dir}. Run the pipeline first (python src/main.py).")
-
-    run_dir, manifest = max(runs, key=lambda run: run[1]["started_at"])
-    if manifest["status"] != "completed":
-        sys.exit(f"Latest run '{run_dir.name}' has status '{manifest['status']}', not 'completed'. Nothing to score.")
-    if manifest["counts"]["skipped"]:
-        sys.exit(
-            f"Latest run '{run_dir.name}' skipped {manifest['counts']['skipped']} already-triaged ticket(s), "
-            f"so its outputs are incomplete. Nothing to score."
-        )
-    return run_dir, manifest
-
-
-def read_output(path):
-    """Return {ticket_key: row} from a pipeline output CSV (empty if the file is missing)."""
-    out = {}
-    if not path.exists():
-        return out
+def load_tickets_csv(path: Path) -> list[dict[str, str]]:
     with open(path, encoding="utf-8", newline="") as csv_file:
-        for row in csv.DictReader(csv_file):
-            out[ticket_id_key(row)] = row
-    return out
+        return list(csv.DictReader(csv_file))
 
 
-def normalize_label(value):
+def index_by_ticket_id(rows: list[dict[str, str]]) -> dict[str, dict[str, str]]:
+    return {ticket_id_key(row): row for row in rows}
+
+
+def normalize_label(value: str | None) -> str:
     return (value or "").strip().lower()
 
 
-def format_percentage(count, total):
+def format_percentage(count: int, total: int) -> str:
     return f"{count}/{total} = {100 * count / total:.1f}%" if total else "n/a"
 
 
-def score_run(run_dir, gold_path):
-    """Score one run against one gold file, print and save the results, return the raw counts."""
-    triaged = read_output(run_dir / "triaged.csv")
-    invalid = read_output(run_dir / "invalid_tickets.csv")
-    review = read_output(run_dir / "needs_review.csv")
+def score_results(
+    run_label: str,
+    gold_path: Path,
+    triaged_rows: list[dict[str, str]],
+    invalid_rows: list[dict[str, str]],
+    review_rows: list[dict[str, str]],
+) -> Counter[str]:
+    """Score one input's triage results against one gold file, print and save the results."""
+    triaged = index_by_ticket_id(triaged_rows)
+    invalid = index_by_ticket_id(invalid_rows)
+    review = index_by_ticket_id(review_rows)
 
-    with open(gold_path, encoding="utf-8", newline="") as gold_file:
-        gold = list(csv.DictReader(gold_file))
-
+    gold = load_tickets_csv(gold_path)
     valid = [row for row in gold if row["status"] == "valid"]
     bad = [row for row in gold if row["status"] == "invalid"]
 
     both = cat_ok = urg_ok = 0
     edge_total = edge_both = normal_total = normal_both = 0
-    misses = []
+    misses: list[tuple[str, bool, str, str]] = []
 
     for gold_row in valid:
         ticket_id = ticket_id_key(gold_row)
@@ -119,16 +113,16 @@ def score_run(run_dir, gold_path):
                     gold_row["ticket_id"],
                     is_edge,
                     gold_row["subject"],
-                    f"in needs_review.csv: {review[ticket_id]['reason']}",
+                    f"in needs_review: {review[ticket_id]['reason']}",
                 )
             )
         elif ticket_id in invalid:
             misses.append((gold_row["ticket_id"], is_edge, gold_row["subject"], "wrongly rejected by validator"))
         else:
-            misses.append((gold_row["ticket_id"], is_edge, gold_row["subject"], "not found in any output file"))
+            misses.append((gold_row["ticket_id"], is_edge, gold_row["subject"], "not found in triage output"))
 
     caught = 0
-    validation_fails = []
+    validation_fails: list[tuple[str, str]] = []
     for gold_row in bad:
         ticket_id = ticket_id_key(gold_row)
         if ticket_id in invalid:
@@ -138,12 +132,12 @@ def score_run(run_dir, gold_path):
                     (gold_row["ticket_id"], f"rejected, but reason differs: {invalid[ticket_id]['reason']}")
                 )
         else:
-            where = "triaged" if ticket_id in triaged else "needs_review" if ticket_id in review else "no output file"
+            where = "triaged" if ticket_id in triaged else "needs_review" if ticket_id in review else "no output"
             validation_fails.append((gold_row["ticket_id"], f"NOT rejected (found in {where})"))
 
     overall = both / len(valid)
-    edge = edge_both / edge_total if edge_total else 0
-    print(f"Scoring {gold_path.name} (run {run_dir.name})\n")
+    edge = edge_both / edge_total if edge_total else 0.0
+    print(f"Scoring {gold_path.name} ({run_label})\n")
     print("=== Triage (valid tickets, category AND urgency must match) ===")
     overall_status = "PASS" if overall >= OVERALL_TARGET else "FAIL"
     edge_status = "PASS" if edge >= EDGE_TARGET else "FAIL"
@@ -160,11 +154,11 @@ def score_run(run_dir, gold_path):
     for tid, is_edge, subj, msg in misses:
         print(f"  {tid} [{'edge' if is_edge else 'normal'}] {subj!r}: {msg}")
 
-    results_dir = SCORING_DIR / run_dir.name
+    results_dir = SCORING_DIR / run_label
     results_dir.mkdir(parents=True, exist_ok=True)
 
     summary = {
-        "run": run_dir.name,
+        "run": run_label,
         "overall": {
             "correct": both,
             "total": len(valid),
@@ -207,9 +201,9 @@ def score_run(run_dir, gold_path):
     )
 
 
-def print_combined(totals, file_count):
+def print_combined(totals: Counter[str], file_count: int) -> None:
     overall = totals["both"] / totals["valid"]
-    edge = totals["edge_both"] / totals["edge_total"] if totals["edge_total"] else 0
+    edge = totals["edge_both"] / totals["edge_total"] if totals["edge_total"] else 0.0
     overall_status = "PASS" if overall >= OVERALL_TARGET else "FAIL"
     edge_status = "PASS" if edge >= EDGE_TARGET else "FAIL"
     print(f"\n{'=' * 60}\n=== Combined ({file_count} input files) ===")
@@ -227,20 +221,54 @@ def print_combined(totals, file_count):
     print(f"Validation rejected correctly: {format_percentage(totals['caught'], totals['bad'])}")
 
 
-def main():
+async def run_and_score() -> None:
     gold_paths = sorted(DATA_DIR.glob(f"*{GOLD_SUFFIX}"))
     if not gold_paths:
         sys.exit(f"No *{GOLD_SUFFIX} files found in {DATA_DIR}.")
 
-    # Look up every run first so a refused run stops scoring before anything is printed or saved.
-    runs = [(find_latest_run(OUTPUT_DIR, gold.name.removesuffix(GOLD_SUFFIX) + ".csv")[0], gold) for gold in gold_paths]
+    inputs: list[tuple[Path, Path]] = []
+    for gold_path in gold_paths:
+        input_path = INPUT_DIR / (gold_path.name.removesuffix(GOLD_SUFFIX) + ".csv")
+        if not input_path.exists():
+            sys.exit(f"Missing input CSV {input_path} for gold file {gold_path.name}.")
+        inputs.append((input_path, gold_path))
 
-    totals = Counter()
-    for run_dir, gold_path in runs:
-        totals += score_run(run_dir, gold_path)
+    settings = Settings.from_environment()
+    client = AsyncOpenAI(
+        api_key=settings.openai_api_key,
+        timeout=settings.api_timeout_seconds,
+        max_retries=0,
+    )
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
+    totals: Counter[str] = Counter()
+
+    for input_path, gold_path in inputs:
+        tickets = load_tickets_csv(input_path)
+        valid_tickets, invalid_tickets = validate_tickets(tickets, TICKET_SCHEMA)
+        processor = TriageProcessor(settings, client, valid_tickets, TICKET_SCHEMA.fieldnames)
+        try:
+            await processor.triage_tickets()
+        except TriageAbortedError as error:
+            sys.exit(f"Aborted while triaging {input_path.name}: {error}")
+
+        run_label = f"{timestamp}_{input_path.stem}"
+        totals += score_results(
+            run_label,
+            gold_path,
+            processor.triaged,
+            invalid_tickets,
+            processor.needs_review,
+        )
         print()
-    if len(runs) > 1:
-        print_combined(totals, len(runs))
+
+    if len(inputs) > 1:
+        print_combined(totals, len(inputs))
+
+
+def main() -> None:
+    load_dotenv()
+    asyncio.run(run_and_score())
 
 
 if __name__ == "__main__":
