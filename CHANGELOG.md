@@ -9,6 +9,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## [v0.10.1] - 2026-12-14
+
+### Changed
+
+- Move `system_prompt.md` into `src/triazh/` for package-data loading.
+- Update hashing, manifest, triage, and validation helpers and tests.
+- Add `pyproject.toml` package-data config and update `.env.example`.
+
 ## [v0.10.0] - 2026-11-13
 
 ### Added
