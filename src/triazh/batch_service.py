@@ -1,0 +1,153 @@
+import asyncio
+import json
+import logging
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from openai import AsyncOpenAI
+
+from triazh.batch_init import utc_now_iso
+from triazh.database import (
+    get_triaged_keys,
+    insert_ticket_outcomes,
+    update_batch,
+)
+from triazh.hashing import ticket_key
+from triazh.manifest import CountsInfo, Manifest, RunStatus
+from triazh.outcomes import build_outcome_rows
+from triazh.schema import EventSchema, TicketSchema
+from triazh.settings import Settings
+from triazh.triage import TriageAbortedError, TriageProcessor
+from triazh.validate import (
+    TICKET_FIELDNAMES,
+    ticket_to_dict,
+    validate_tickets,
+)
+
+module_logger = logging.getLogger(__name__)
+
+ValidateFn = Callable[
+    [list[TicketSchema]],
+    tuple[list[TicketSchema], list[dict[str, Any]]],
+]
+
+
+@dataclass(frozen=True)
+class BatchRunResult:
+    """Final outcome of running triage on a ticket batch."""
+
+    batch_id: str
+    status: RunStatus
+    error: str | None = None
+
+
+async def run_batch_triage(
+    *,
+    db_path: Path | str,
+    settings: Settings,
+    semaphore: asyncio.Semaphore,
+    client: AsyncOpenAI,
+    data: EventSchema,
+    manifest: Manifest,
+    validate_fn: ValidateFn = validate_tickets,
+    log: logging.Logger = module_logger,
+) -> BatchRunResult:
+    """Validate, deduplicate, triage, and persist outcomes for a batch."""
+    valid_tickets, invalid_tickets = validate_fn(data.tickets)
+    valid_dicts = [ticket_to_dict(ticket) for ticket in valid_tickets]
+    valid_keys = [
+        ticket_key(ticket, TICKET_FIELDNAMES) for ticket in valid_dicts
+    ]
+    triaged_keys = get_triaged_keys(db_path, valid_keys)
+    skipped_tickets = [
+        ticket
+        for ticket in valid_dicts
+        if ticket_key(ticket, TICKET_FIELDNAMES) in triaged_keys
+    ]
+
+    processor = TriageProcessor(
+        settings=settings,
+        client=client,
+        semaphore=semaphore,
+        tickets=valid_dicts,
+        ticket_fieldnames=TICKET_FIELDNAMES,
+        triaged_keys=triaged_keys,
+    )
+
+    status: RunStatus | None = None
+    error: str | None = None
+    try:
+        await processor.triage_tickets()
+    except TriageAbortedError as exc:
+        status = RunStatus.FAILED
+        error = str(exc)
+    except Exception as exc:
+        status = RunStatus.FAILED
+        error = f"{type(exc).__name__}: {exc}"
+
+    counts = CountsInfo(
+        received=len(data.tickets),
+        invalid=len(invalid_tickets),
+        skipped=processor.skipped,
+        triaged=len(processor.triaged),
+        needs_review=len(processor.needs_review),
+        not_triaged=len(processor.not_triaged),
+    )
+    accounted = (
+        counts.invalid
+        + counts.skipped
+        + counts.triaged
+        + counts.needs_review
+        + counts.not_triaged
+    )
+    if accounted != counts.received:
+        status = RunStatus.FAILED
+        error = "Count mismatch."
+        log.warning(
+            f"Batch {manifest.batch_id} count mismatch: "
+            f"accounted={accounted}, received={counts.received}."
+        )
+    elif status is None:
+        has_errors = bool(
+            counts.invalid or counts.needs_review or counts.not_triaged
+        )
+        status = (
+            RunStatus.COMPLETED_WITH_ERRORS
+            if has_errors
+            else RunStatus.SUCCEEDED
+        )
+
+    finished_at = utc_now_iso()
+    manifest.status = status
+    manifest.counts = counts
+    manifest.needs_review_breakdown = dict(
+        Counter(row["reason"] for row in processor.needs_review)
+    )
+    manifest.finished_at = finished_at
+    manifest.error = error
+
+    outcome_rows = build_outcome_rows(
+        invalid_tickets, skipped_tickets, processor
+    )
+    insert_ticket_outcomes(
+        db_path,
+        batch_id=manifest.batch_id,
+        rows=outcome_rows,
+        updated_at=finished_at,
+    )
+    update_batch(
+        db_path,
+        batch_id=manifest.batch_id,
+        status=status.value,
+        finished_at=finished_at,
+        counts_json=json.dumps(asdict(counts)),
+        error=error,
+    )
+    return BatchRunResult(
+        batch_id=manifest.batch_id,
+        status=status,
+        error=error,
+    )
