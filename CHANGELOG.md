@@ -9,6 +9,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## [v0.11.0] - 2026-12-14
+
+### Added
+
+- Add SQLite schema (`batches` and `tickets` tables) in `db_schema.py`.
+- Add `database.py` lifecycle helpers (`init_db`, `create_batch`,
+  `update_batch`, `insert_ticket_outcomes`, `get_batch`).
+
 ## [v0.10.1] - 2026-12-14
 
 ### Changed
