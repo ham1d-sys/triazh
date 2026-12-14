@@ -9,6 +9,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## [v0.12.0] - 2026-12-14
+
+### Added
+
+- Add `max_batch_size` (default `100`) and `TRIAZH_*` env overrides in
+  `Settings`.
+- Guard against empty `system_prompt` in `Settings.__post_init__`.
+- Hide `openai_api_key` in `Settings.__repr__()`.
+
 ## [v0.11.0] - 2026-12-14
 
 ### Added
