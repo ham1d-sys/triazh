@@ -15,4 +15,3 @@ Rules:
 - Judge urgency by real impact, not tone.
 - Spam is always low urgency, whatever deadlines, threats or security warnings it claims.
 - If the impact is unclear, use medium.
-Give a concise one-line reason.

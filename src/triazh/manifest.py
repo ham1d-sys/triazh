@@ -2,43 +2,49 @@ import json
 import os
 import subprocess
 from dataclasses import asdict, dataclass, field
+from enum import StrEnum
 from logging import getLogger
 from pathlib import Path
-from typing import Literal
 
 logger = getLogger(__name__)
+
+
+class RunStatus(StrEnum):
+    ACCEPTED = "accepted"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    COMPLETED_WITH_ERRORS = "completed_with_errors"
+    FAILED = "failed"
 
 
 @dataclass
 class CodeInfo:
     git_sha: str
-    release: str | None
-    dirty: bool
+    release: str | None = None
 
 
 @dataclass
 class ConfigInfo:
     model: str
     prompt_sha256: str
-    abort_count: int
     max_concurrency: int
 
 
 @dataclass
 class InputInfo:
-    path: str
-    sha256: str
+    source: str
+    payload_sha256: str | None = None
 
 
 @dataclass
 class CountsInfo:
-    loaded: int = 0
+    received: int = 0
     invalid: int = 0
     skipped: int = 0
     triaged: int = 0
     needs_review: int = 0
-    unattempted: int = 0
-
+    not_triaged: int = 0
+  
 
 def git(*args: str, repo: Path | str = Path(".")) -> str:
     result = subprocess.run(["git", *args], cwd=Path(repo), capture_output=True, text=True, check=True)
@@ -60,13 +66,10 @@ def is_dirty(repo: Path | str) -> bool:
     return bool(git("status", "--porcelain", repo=repo))
 
 
-RunStatus = Literal["running", "aborted", "completed", "failed"]
-
-
 @dataclass
 class Manifest:
     manifest_version: int
-    run_id: str
+    batch_id: str
     status: RunStatus
     started_at: str
     code: CodeInfo

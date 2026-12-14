@@ -1,6 +1,9 @@
 import logging
 from datetime import datetime
 
+import pytest
+from pydantic import ValidationError
+
 from triazh.schema import TicketSchema
 from triazh.validate import validate_ticket, validate_tickets
 
@@ -11,7 +14,7 @@ def make_ticket(**overrides: str | datetime) -> TicketSchema:
         "sender": "maria.k@example.com",
         "subject": "Can't log in",
         "body": "I get invalid credentials every time I try.",
-        "received_at": "2026-08-19 07:12:00",
+        "received_at": "2026-08-19T07:12:00Z",
     }
     return TicketSchema(**{**base, **overrides})  # type: ignore[arg-type]
 
@@ -29,7 +32,12 @@ def test_empty_field_marks_ticket_invalid():
     assert valid == []
     assert len(invalid) == 1
     assert invalid[0]["reason"] == "Empty expected field(s)."
-    assert invalid[0]["received_at"] == "2026-08-19 07:12:00"
+    assert invalid[0]["received_at"] == "2026-08-19T07:12:00Z"
+
+
+def test_naive_received_at_is_rejected():
+    with pytest.raises(ValidationError, match="timezone"):
+        make_ticket(received_at="2026-08-19 07:12:00")
 
 
 def test_duplicate_ticket_marks_second_invalid():

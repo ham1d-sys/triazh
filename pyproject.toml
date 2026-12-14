@@ -21,6 +21,9 @@ dev = [
     "ruff==0.17.6",
     ]
 
+[tool.setuptools.package-data]
+triazh = ["system_prompt.md"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"

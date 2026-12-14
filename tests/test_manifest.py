@@ -11,6 +11,7 @@ from triazh.manifest import (
     CountsInfo,
     InputInfo,
     Manifest,
+    RunStatus,
     get_git_sha,
     get_release_tag,
     git,
@@ -67,13 +68,13 @@ def test_is_dirty_reflects_porcelain_output(mock_run: MagicMock):
 def test_write_manifest_writes_valid_json_atomically(tmp_path: Path):
     manifest = Manifest(
         manifest_version=1,
-        run_id="2026-08-19T07-12-00Z_abc",
-        status="completed",
+        batch_id="2026-08-19T07-12-00Z_abc",
+        status=RunStatus.SUCCEEDED,
         started_at="2026-08-19T07:12:00Z",
-        code=CodeInfo(git_sha="deadbeef", release=None, dirty=False),
-        config=ConfigInfo(model="gpt-5.6-luna", prompt_sha256="p" * 64, abort_count=5, max_concurrency=5),
-        input=InputInfo(path="data/input/test.csv", sha256="i" * 64),
-        counts=CountsInfo(loaded=10, triaged=9, invalid=1),
+        code=CodeInfo(git_sha="deadbeef", release=None),
+        config=ConfigInfo(model="gpt-5.6-luna", prompt_sha256="p" * 64, max_concurrency=5),
+        input=InputInfo(source="http", payload_sha256="i" * 64),
+        counts=CountsInfo(received=10, triaged=9, invalid=1),
         finished_at="2026-08-19T07:12:05Z",
     )
     write_manifest(tmp_path, manifest)
@@ -83,7 +84,7 @@ def test_write_manifest_writes_valid_json_atomically(tmp_path: Path):
     assert not (tmp_path / "manifest.json.tmp").exists()
 
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert data["run_id"] == "2026-08-19T07-12-00Z_abc"
+    assert data["batch_id"] == "2026-08-19T07-12-00Z_abc"
     assert data["code"]["git_sha"] == "deadbeef"
-    assert data["counts"]["loaded"] == 10
+    assert data["counts"]["received"] == 10
     assert data["counts"]["triaged"] == 9

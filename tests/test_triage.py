@@ -8,7 +8,7 @@ from openai import APIConnectionError
 from tenacity import wait_none
 
 from triazh.settings import Settings
-from triazh.triage import AbortTracker, TriageAbortedError, TriageProcessor
+from triazh.triage import AbortTracker, NotTriagedReason, ReviewReason, TriageAbortedError, TriageProcessor
 
 TICKET_FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")
 
@@ -29,8 +29,24 @@ def make_tickets(count: int) -> list[dict[str, str]]:
 
 
 def make_settings(**overrides: Any) -> Settings:
-    """Create Settings inside the caller's active event loop."""
+    """Create Settings without a semaphore attribute."""
     return Settings(openai_api_key="test-key", system_prompt="test prompt", **overrides)
+
+
+def make_processor(
+    settings: Settings,
+    client: MagicMock,
+    tickets: list[dict[str, str]],
+    semaphore: asyncio.Semaphore | None = None,
+) -> TriageProcessor:
+    """Create a TriageProcessor with an explicit semaphore."""
+    return TriageProcessor(
+        settings=settings,
+        client=client,
+        semaphore=semaphore or asyncio.Semaphore(settings.max_concurrency),
+        tickets=tickets,
+        ticket_fieldnames=TICKET_FIELDNAMES,
+    )
 
 
 @pytest.fixture
@@ -64,7 +80,8 @@ def test_triage_ticket_retry_after_transient_error(mock_client: MagicMock):
 
     async def run() -> None:
         settings = make_settings()
-        processor = TriageProcessor(settings, mock_client, test_tickets, TICKET_FIELDNAMES)
+        assert not hasattr(settings, "semaphore")
+        processor = make_processor(settings, mock_client, test_tickets)
         processor.triage_ticket.retry.wait = wait_none()
         with pytest.raises(APIConnectionError):
             await processor.triage_ticket(test_tickets[0])
@@ -82,35 +99,40 @@ def test_triage_tickets_abort_after_consecutive_transient_errors(mock_client: Ma
 
     async def run() -> None:
         custom_settings = make_settings(abort_count=1, max_concurrency=1)
-        processor = TriageProcessor(custom_settings, mock_client, make_tickets(3), TICKET_FIELDNAMES)
+        processor = make_processor(custom_settings, mock_client, make_tickets(3))
         processor.triage_ticket.retry.wait = wait_none()
         with pytest.raises(TriageAbortedError):
             await processor.triage_tickets()
 
-        assert len(processor.needs_review) == 1, "Only the first ticket should have been attempted."
-        assert [ticket["ticket_id"] for ticket in processor.unattempted] == ["T01", "T02"]
+        assert processor.needs_review == []
+        assert [ticket["ticket_id"] for ticket in processor.not_triaged] == ["T00", "T01", "T02"]
+        assert [ticket["reason"] for ticket in processor.not_triaged] == [
+            NotTriagedReason.RETRY_EXHAUSTED,
+            NotTriagedReason.ABORTED,
+            NotTriagedReason.ABORTED,
+        ]
 
     asyncio.run(run())
 
 
 def test_triage_tickets_handles_refusal_response(mock_client: MagicMock):
-    """Ensure refused tickets are added to TriageProcessor.needs_review with the correct reason."""
+    """Ensure refused tickets are added to TriageProcessor.needs_review with standardized reason."""
     mock_client.responses.parse = AsyncMock(return_value=make_response_output(refusal=True))
 
     async def run() -> None:
-        processor = TriageProcessor(make_settings(), mock_client, test_tickets, TICKET_FIELDNAMES)
+        processor = make_processor(make_settings(), mock_client, test_tickets)
         await processor.triage_tickets()
         assert processor.needs_review, "Expected refused ticket to require review."
         assert processor.needs_review[0] == {
             **test_tickets[0],
-            "reason": "Refusal.",
+            "reason": ReviewReason.REFUSAL,
         }
 
     asyncio.run(run())
 
 
 def test_triage_tickets_respects_max_concurrency(mock_client: MagicMock):
-    """Ensure no more than max_concurrency API calls are in flight at once using the shared Settings semaphore."""
+    """Ensure no more than max_concurrency API calls are in flight at once using the shared semaphore."""
     in_flight = peak = 0
 
     async def slow_parse(**kwargs):
@@ -125,7 +147,7 @@ def test_triage_tickets_respects_max_concurrency(mock_client: MagicMock):
 
     async def run() -> None:
         custom_settings = make_settings(max_concurrency=2)
-        processor = TriageProcessor(custom_settings, mock_client, make_tickets(6), TICKET_FIELDNAMES)
+        processor = make_processor(custom_settings, mock_client, make_tickets(6))
         await processor.triage_tickets()
         assert peak == 2
         assert len(processor.triaged) == 6
@@ -133,8 +155,8 @@ def test_triage_tickets_respects_max_concurrency(mock_client: MagicMock):
     asyncio.run(run())
 
 
-def test_triage_tickets_shares_settings_semaphore_across_batches(mock_client: MagicMock):
-    """Ensure concurrent TriageProcessor calls sharing Settings share its semaphore."""
+def test_triage_tickets_shares_semaphore_across_batches(mock_client: MagicMock):
+    """Ensure concurrent TriageProcessor calls sharing a Semaphore respect its limit."""
     in_flight = peak = 0
 
     async def slow_parse(**kwargs):
@@ -149,8 +171,9 @@ def test_triage_tickets_shares_settings_semaphore_across_batches(mock_client: Ma
 
     async def run() -> None:
         shared_settings = make_settings(max_concurrency=2)
-        processor_a = TriageProcessor(shared_settings, mock_client, make_tickets(3), TICKET_FIELDNAMES)
-        processor_b = TriageProcessor(shared_settings, mock_client, make_tickets(3), TICKET_FIELDNAMES)
+        shared_semaphore = asyncio.Semaphore(2)
+        processor_a = make_processor(shared_settings, mock_client, make_tickets(3), semaphore=shared_semaphore)
+        processor_b = make_processor(shared_settings, mock_client, make_tickets(3), semaphore=shared_semaphore)
         await asyncio.gather(processor_a.triage_tickets(), processor_b.triage_tickets())
         assert peak == 2
         assert len(processor_a.triaged) == 3
@@ -172,7 +195,7 @@ def test_triage_tickets_keeps_input_order(mock_client: MagicMock):
 
     async def run() -> None:
         custom_settings = make_settings(max_concurrency=6)
-        processor = TriageProcessor(custom_settings, mock_client, tickets, TICKET_FIELDNAMES)
+        processor = make_processor(custom_settings, mock_client, tickets)
         await processor.triage_tickets()
         assert [row["ticket_id"] for row in processor.triaged] == [ticket["ticket_id"] for ticket in tickets]
 
@@ -226,28 +249,29 @@ def test_triage_tickets_non_consecutive_transient_errors_do_not_abort(mock_clien
 
     async def run() -> None:
         custom_settings = make_settings(abort_count=2, max_concurrency=1, stop_count=1)
-        processor = TriageProcessor(custom_settings, mock_client, make_tickets(3), TICKET_FIELDNAMES)
+        processor = make_processor(custom_settings, mock_client, make_tickets(3))
         processor.triage_ticket.retry.wait = wait_none()
         await processor.triage_tickets()
         assert len(processor.triaged) == 1
-        assert len(processor.needs_review) == 2
-        assert processor.unattempted == []
+        assert len(processor.not_triaged) == 2
+        assert processor.needs_review == []
 
     asyncio.run(run())
 
 
 def test_triage_tickets_unexpected_error_aborts_and_reraises(mock_client: MagicMock):
-    """Ensure an unexpected non-retryable error aborts remaining tickets, records unattempted, and reraises."""
+    """Ensure an unexpected non-retryable error aborts remaining tickets, records not_triaged, and reraises."""
     mock_client.responses.parse = AsyncMock(side_effect=RuntimeError("boom"))
 
     async def run() -> None:
         custom_settings = make_settings(abort_count=5, max_concurrency=1)
-        processor = TriageProcessor(custom_settings, mock_client, make_tickets(3), TICKET_FIELDNAMES)
+        processor = make_processor(custom_settings, mock_client, make_tickets(3))
         with pytest.raises(RuntimeError, match="boom"):
             await processor.triage_tickets()
         assert processor.triaged == []
         assert processor.needs_review == []
-        assert [ticket["ticket_id"] for ticket in processor.unattempted] == ["T00", "T01", "T02"]
+        assert [ticket["ticket_id"] for ticket in processor.not_triaged] == ["T00", "T01", "T02"]
+        assert all(ticket["reason"] == NotTriagedReason.ABORTED for ticket in processor.not_triaged)
 
     asyncio.run(run())
 
@@ -265,7 +289,7 @@ def test_triage_tickets_keeps_input_order_for_needs_review(mock_client: MagicMoc
 
     async def run() -> None:
         custom_settings = make_settings(max_concurrency=4)
-        processor = TriageProcessor(custom_settings, mock_client, tickets, TICKET_FIELDNAMES)
+        processor = make_processor(custom_settings, mock_client, tickets)
         await processor.triage_tickets()
         assert [row["ticket_id"] for row in processor.needs_review] == [ticket["ticket_id"] for ticket in tickets]
 
