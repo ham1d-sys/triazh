@@ -9,6 +9,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## [v0.13.0] - 2026-12-14
+
+### Added
+
+- Add FastAPI app, router, and `POST /triazh/tickets` endpoint.
+- Enforce non-empty and `max_batch_size` limits with `422` validation.
+- Add `GET /triazh/batches/{id}` returning `BatchInfoResponse` or `404`.
+- Extract `batch_init.py`, `batch_service.py`, and `outcomes.py`.
+
 ## [v0.12.0] - 2026-12-14
 
 ### Added

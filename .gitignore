@@ -11,3 +11,4 @@ build/
 dist/
 data/scoring
 ty.toml
+app.db
