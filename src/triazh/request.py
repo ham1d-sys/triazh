@@ -1,9 +1,23 @@
+import argparse
 import json
 import os
 import uuid
 
 import requests
 from dotenv import load_dotenv
+
+BASE_URL = "http://127.0.0.1:8000/triazh"
+
+
+def _print_response(response: requests.Response) -> None:
+    """Print HTTP status, headers, and formatted response body."""
+    print(f"Status: {response.status_code}")
+    print(f"Headers: {dict(response.headers)}")
+    try:
+        body = json.dumps(response.json(), indent=2)
+    except ValueError:
+        body = response.text
+    print(f"Body:\n{body}")
 
 
 def send_test_event() -> None:
@@ -13,7 +27,7 @@ def send_test_event() -> None:
     if not api_key:
         raise RuntimeError("TRIAZH_API_KEY environment variable is not set.")
 
-    url = "http://127.0.0.1:8000/triazh/tickets"
+    url = f"{BASE_URL}/tickets"
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
@@ -41,14 +55,45 @@ def send_test_event() -> None:
     }
 
     response = requests.post(url, json=payload, headers=headers, timeout=30)
-    print(f"Status: {response.status_code}")
-    print(f"Headers: {dict(response.headers)}")
-    try:
-        body = json.dumps(response.json(), indent=2)
-    except ValueError:
-        body = response.text
-    print(f"Body:\n{body}")
+    _print_response(response)
+
+
+def get_batch_info(batch_id: str) -> None:
+    """Fetch batch metadata and status from the local triazh endpoint."""
+    url = f"{BASE_URL}/batches/{batch_id}"
+    response = requests.get(url, timeout=30)
+    _print_response(response)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments for selecting GET or POST request."""
+    parser = argparse.ArgumentParser(
+        description="Send a GET or POST request to the triazh API."
+    )
+    parser.add_argument(
+        "method",
+        type=str.upper,
+        choices=["GET", "POST"],
+        help="HTTP method to execute (GET or POST).",
+    )
+    parser.add_argument(
+        "--batch-id",
+        help="Batch ID to query when using GET.",
+    )
+    args = parser.parse_args(argv)
+    if args.method == "GET" and not args.batch_id:
+        parser.error("--batch-id is required when method is GET.")
+    return args
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Run the selected request against the local triazh endpoint."""
+    args = parse_args(argv)
+    if args.method == "POST":
+        send_test_event()
+    else:
+        get_batch_info(args.batch_id)
 
 
 if __name__ == "__main__":
-    send_test_event()
+    main()

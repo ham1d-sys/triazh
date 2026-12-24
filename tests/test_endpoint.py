@@ -1,0 +1,261 @@
+import json
+import logging
+import sqlite3
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+from openai import APIConnectionError
+
+from triazh.main import app
+
+
+def _make_ticket(ticket_id: str = "T01", **overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "ticket_id": ticket_id,
+        "sender": "maria.k@example.com",
+        "subject": "Can't log in",
+        "body": "I get invalid credentials every time I try.",
+        "received_at": "2026-08-19T07:12:00Z",
+    }
+    return {**base, **overrides}
+
+
+def _make_payload(tickets: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "event_id": "evt-1",
+        "event_type": "tickets.received",
+        "tickets": tickets,
+    }
+
+
+def _make_ok_response(category: str = "bug", urgency: str = "low") -> MagicMock:
+    item = MagicMock()
+    item.type = "output_text"
+    output = MagicMock()
+    output.type = "message"
+    output.content = [item]
+    response = MagicMock()
+    response.output = [output]
+    response.output_parsed.model_dump.return_value = {"category": category, "urgency": urgency}
+    return response
+
+
+def _make_refusal_response() -> MagicMock:
+    item = MagicMock()
+    item.type = "refusal"
+    output = MagicMock()
+    output.type = "message"
+    output.content = [item]
+    response = MagicMock()
+    response.output = [output]
+    return response
+
+
+def test_startup_fails_loudly_without_api_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("triazh.main.load_dotenv", lambda: None)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("TRIAZH_DB_PATH", str(tmp_path / "test.db"))
+    with pytest.raises(KeyError, match="OPENAI_API_KEY"), TestClient(app):
+        pass
+
+
+def test_post_tickets_succeeds_and_enforces_idempotency(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "test.db"
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
+    monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+
+    with TestClient(app) as client:
+        mock_openai = MagicMock()
+        mock_openai.responses.parse = AsyncMock(
+            return_value=_make_ok_response()
+        )
+        mock_openai.close = AsyncMock()
+        app.state.client = mock_openai
+
+        auth_headers = {"Authorization": "Bearer test-api-key"}
+        resp = client.post(
+            "/triazh/tickets",
+            json=_make_payload([_make_ticket("T01")]),
+            headers={**auth_headers, "Idempotency-Key": "req-1"},
+        )
+        assert resp.status_code == 202
+        batch_id = resp.json()["batch_id"]
+        assert batch_id
+
+        dup = client.post(
+            "/triazh/tickets",
+            json=_make_payload([_make_ticket("T01")]),
+            headers={**auth_headers, "Idempotency-Key": "req-1"},
+        )
+        assert dup.status_code == 409
+
+    with sqlite3.connect(db_path) as conn:
+        batch_row = conn.execute(
+            "SELECT status, idempotency_key, counts_json FROM batches WHERE batch_id = ?",
+            (batch_id,),
+        ).fetchone()
+        ticket_row = conn.execute(
+            "SELECT ticket_status, category, urgency FROM tickets WHERE batch_id = ? AND ticket_id = 'T01'",
+            (batch_id,),
+        ).fetchone()
+
+    assert batch_row is not None
+    assert batch_row[0] == "succeeded"
+    assert batch_row[1] == "req-1"
+    assert json.loads(batch_row[2])["triaged"] == 1
+    assert ticket_row == ("triaged", "bug", "low")
+
+
+def test_post_tickets_mixed_valid_invalid_and_dedupe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "test.db"
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
+    monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+
+    with TestClient(app) as client:
+        mock_openai = MagicMock()
+        mock_openai.responses.parse = AsyncMock(
+            return_value=_make_ok_response()
+        )
+        mock_openai.close = AsyncMock()
+        app.state.client = mock_openai
+
+        headers = {"Authorization": "Bearer test-api-key"}
+        first = client.post(
+            "/triazh/tickets",
+            json=_make_payload(
+                [_make_ticket("T01"), _make_ticket("T02", sender="bad-email")]
+            ),
+            headers=headers,
+        )
+        assert first.status_code == 202
+        first_batch_id = first.json()["batch_id"]
+
+        second = client.post(
+            "/triazh/tickets",
+            json=_make_payload([_make_ticket("T01")]),
+            headers=headers,
+        )
+        assert second.status_code == 202
+        second_batch_id = second.json()["batch_id"]
+
+    with sqlite3.connect(db_path) as conn:
+        first_batch = conn.execute("SELECT status, counts_json FROM batches WHERE batch_id = ?", (first_batch_id,)).fetchone()
+        second_batch = conn.execute(
+            "SELECT status, counts_json FROM batches WHERE batch_id = ?", (second_batch_id,)
+        ).fetchone()
+        skipped_row = conn.execute(
+            "SELECT ticket_status FROM tickets WHERE batch_id = ? AND ticket_id = 'T01'",
+            (second_batch_id,),
+        ).fetchone()
+
+    assert first_batch is not None and first_batch[0] == "completed_with_errors"
+    assert json.loads(first_batch[1])["invalid"] == 1
+    assert second_batch is not None and second_batch[0] == "succeeded"
+    assert json.loads(second_batch[1])["skipped"] == 1
+    assert skipped_row == ("skipped",)
+
+
+def test_post_tickets_needs_review_and_abort_preserves_partial_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "test.db"
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
+    monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+
+    with TestClient(app) as client:
+        app.state.settings = type(app.state.settings)(
+            openai_api_key="test-key",
+            system_prompt="test prompt",
+            abort_count=1,
+            stop_count=1,
+            max_concurrency=1,
+        )
+        mock_openai = MagicMock()
+        mock_openai.responses.parse = AsyncMock(
+            side_effect=[
+                _make_refusal_response(),
+                APIConnectionError(request=MagicMock()),
+            ]
+        )
+        mock_openai.close = AsyncMock()
+        app.state.client = mock_openai
+
+        resp = client.post(
+            "/triazh/tickets",
+            json=_make_payload(
+                [_make_ticket("T01"), _make_ticket("T02"), _make_ticket("T03")]
+            ),
+            headers={"Authorization": "Bearer test-api-key"},
+        )
+        assert resp.status_code == 500
+        batch_id = resp.json()["batch_id"]
+
+    with sqlite3.connect(db_path) as conn:
+        batch_row = conn.execute(
+            "SELECT status, error, counts_json FROM batches WHERE batch_id = ?",
+            (batch_id,),
+        ).fetchone()
+        ticket_rows = conn.execute(
+            "SELECT ticket_id, ticket_status, review_reason FROM tickets WHERE batch_id = ? ORDER BY ticket_id",
+            (batch_id,),
+        ).fetchall()
+
+    assert batch_row is not None
+    assert batch_row[0] == "failed"
+    assert "consecutive" in batch_row[1]
+    assert json.loads(batch_row[2])["needs_review"] == 1
+    assert json.loads(batch_row[2])["not_triaged"] == 2
+    assert ticket_rows == [
+        ("T01", "needs_review", "refusal"),
+        ("T02", "not_triaged", "retry_exhausted"),
+        ("T03", "not_triaged", "aborted"),
+    ]
+
+
+def test_post_tickets_count_mismatch_sets_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    db_path = tmp_path / "test.db"
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
+    monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+
+    with TestClient(app) as client:
+        mock_openai = MagicMock()
+        mock_openai.responses.parse = AsyncMock(
+            return_value=_make_ok_response()
+        )
+        mock_openai.close = AsyncMock()
+        app.state.client = mock_openai
+
+        monkeypatch.setattr(
+            "triazh.endpoint.validate_tickets", lambda tickets: ([], [])
+        )
+        with caplog.at_level(logging.WARNING, logger="triazh.endpoint"):
+            resp = client.post(
+                "/triazh/tickets",
+                json=_make_payload([_make_ticket("T01")]),
+                headers={"Authorization": "Bearer test-api-key"},
+            )
+
+        assert resp.status_code == 500
+        batch_id = resp.json()["batch_id"]
+
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT status, error FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+    assert row == ("failed", "Count mismatch.")
+    assert any("count mismatch" in record.message.lower() for record in caplog.records)
