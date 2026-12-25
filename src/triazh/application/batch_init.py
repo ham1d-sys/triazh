@@ -1,12 +1,12 @@
 import json
 import uuid
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-from triazh.database import create_batch
-from triazh.hashing import sha256_text
-from triazh.manifest import (
+from triazh.api.schema import EventSchema
+from triazh.application.hashing import sha256_text
+from triazh.application.manifest import (
     CodeInfo,
     ConfigInfo,
     CountsInfo,
@@ -16,13 +16,13 @@ from triazh.manifest import (
     get_git_sha,
     get_release_tag,
 )
-from triazh.schema import EventSchema
-from triazh.settings import Settings
+from triazh.application.settings import Settings
+from triazh.database.database import create_batch
 
 
 def utc_now_iso() -> str:
     """Return the current UTC timestamp formatted as ISO 8601 / RFC 3339."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _safe_code_info(repo: Path = Path(".")) -> CodeInfo:

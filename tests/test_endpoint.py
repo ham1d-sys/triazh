@@ -31,7 +31,9 @@ def _make_payload(tickets: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _make_ok_response(category: str = "bug", urgency: str = "low") -> MagicMock:
+def _make_ok_response(
+    category: str = "bug", urgency: str = "low"
+) -> MagicMock:
     item = MagicMock()
     item.type = "output_text"
     output = MagicMock()
@@ -39,7 +41,10 @@ def _make_ok_response(category: str = "bug", urgency: str = "low") -> MagicMock:
     output.content = [item]
     response = MagicMock()
     response.output = [output]
-    response.output_parsed.model_dump.return_value = {"category": category, "urgency": urgency}
+    response.output_parsed.model_dump.return_value = {
+        "category": category,
+        "urgency": urgency,
+    }
     return response
 
 
@@ -150,16 +155,22 @@ def test_post_tickets_mixed_valid_invalid_and_dedupe(
         second_batch_id = second.json()["batch_id"]
 
     with sqlite3.connect(db_path) as conn:
-        first_batch = conn.execute("SELECT status, counts_json FROM batches WHERE batch_id = ?", (first_batch_id,)).fetchone()
+        first_batch = conn.execute(
+            "SELECT status, counts_json FROM batches WHERE batch_id = ?",
+            (first_batch_id,),
+        ).fetchone()
         second_batch = conn.execute(
-            "SELECT status, counts_json FROM batches WHERE batch_id = ?", (second_batch_id,)
+            "SELECT status, counts_json FROM batches WHERE batch_id = ?",
+            (second_batch_id,),
         ).fetchone()
         skipped_row = conn.execute(
             "SELECT ticket_status FROM tickets WHERE batch_id = ? AND ticket_id = 'T01'",
             (second_batch_id,),
         ).fetchone()
 
-    assert first_batch is not None and first_batch[0] == "completed_with_errors"
+    assert (
+        first_batch is not None and first_batch[0] == "completed_with_errors"
+    )
     assert json.loads(first_batch[1])["invalid"] == 1
     assert second_batch is not None and second_batch[0] == "succeeded"
     assert json.loads(second_batch[1])["skipped"] == 1
@@ -243,9 +254,9 @@ def test_post_tickets_count_mismatch_sets_failed(
         app.state.client = mock_openai
 
         monkeypatch.setattr(
-            "triazh.endpoint.validate_tickets", lambda tickets: ([], [])
+            "triazh.api.endpoint.validate_tickets", lambda tickets: ([], [])
         )
-        with caplog.at_level(logging.WARNING, logger="triazh.endpoint"):
+        with caplog.at_level(logging.WARNING, logger="triazh.api.endpoint"):
             resp = client.post(
                 "/triazh/tickets",
                 json=_make_payload([_make_ticket("T01")]),
@@ -256,6 +267,10 @@ def test_post_tickets_count_mismatch_sets_failed(
         batch_id = resp.json()["batch_id"]
 
     with sqlite3.connect(db_path) as conn:
-        row = conn.execute("SELECT status, error FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+        row = conn.execute(
+            "SELECT status, error FROM batches WHERE batch_id = ?", (batch_id,)
+        ).fetchone()
     assert row == ("failed", "Count mismatch.")
-    assert any("count mismatch" in record.message.lower() for record in caplog.records)
+    assert any(
+        "count mismatch" in record.message.lower() for record in caplog.records
+    )

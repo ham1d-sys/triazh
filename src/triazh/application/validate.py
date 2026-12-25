@@ -1,12 +1,12 @@
 import logging
 from collections import Counter
-from datetime import timezone
+from datetime import UTC
 from typing import Any
 
 from email_validator import EmailNotValidError, validate_email
 
-from triazh.hashing import TicketKey, ticket_key
-from triazh.schema import TicketSchema
+from triazh.api.schema import TicketSchema
+from triazh.application.hashing import TicketKey, ticket_key
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +16,9 @@ _TICKET_FIELDNAMES = TICKET_FIELDNAMES
 _EMPTY_FIELDS_REASON = "Empty expected field(s)."
 _SHORT_BODY_REASON = "`body` field is under 3 characters."
 _INVALID_SENDER_PREFIX = "`sender` field is not a valid email address"
-_DUPLICATE_REASON = "Duplicate of an earlier ticket (same `ticket_id` and content)."
+_DUPLICATE_REASON = (
+    "Duplicate of an earlier ticket (same `ticket_id` and content)."
+)
 
 
 def ticket_to_dict(ticket: TicketSchema) -> dict[str, str]:
@@ -26,7 +28,9 @@ def ticket_to_dict(ticket: TicketSchema) -> dict[str, str]:
         "sender": ticket.sender,
         "subject": ticket.subject,
         "body": ticket.body,
-        "received_at": ticket.received_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "received_at": ticket.received_at.astimezone(UTC).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
     }
 
 
@@ -92,16 +96,22 @@ def _log_validation_warnings(invalid_tickets: list[dict[str, Any]]) -> None:
                 counts[reason] += 1
 
     if counts[_EMPTY_FIELDS_REASON]:
-        logger.warning(f"Found {counts[_EMPTY_FIELDS_REASON]} tickets with empty field(s).")
+        logger.warning(
+            f"Found {counts[_EMPTY_FIELDS_REASON]} tickets with empty field(s)."
+        )
     if counts[_SHORT_BODY_REASON]:
-        logger.warning(f"Found {counts[_SHORT_BODY_REASON]} ticket(s) whose `body` field is under 3 characters.")
+        logger.warning(
+            f"Found {counts[_SHORT_BODY_REASON]} ticket(s) whose `body` field is under 3 characters."
+        )
     if counts[_INVALID_SENDER_PREFIX]:
         logger.warning(
             f"Found {counts[_INVALID_SENDER_PREFIX]} ticket(s) whose `sender` field "
             "doesn't match an email address' format."
         )
     if counts[_DUPLICATE_REASON]:
-        logger.warning(f"Found {counts[_DUPLICATE_REASON]} duplicate ticket(s) (same `ticket_id` and content).")
+        logger.warning(
+            f"Found {counts[_DUPLICATE_REASON]} duplicate ticket(s) (same `ticket_id` and content)."
+        )
 
 
 def validate_ticket(ticket: TicketSchema) -> str | None:
@@ -140,7 +150,9 @@ def validate_tickets(
             reasons.append(per_ticket_reason)
 
         if reasons:
-            invalid_tickets.append(_build_invalid_ticket(ticket, "; ".join(reasons)))
+            invalid_tickets.append(
+                _build_invalid_ticket(ticket, "; ".join(reasons))
+            )
         else:
             valid_tickets.append(ticket)
 

@@ -1,6 +1,6 @@
 import hashlib
 
-from triazh.hashing import sha256_text, ticket_key
+from triazh.application.hashing import sha256_text, ticket_key
 
 FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")
 

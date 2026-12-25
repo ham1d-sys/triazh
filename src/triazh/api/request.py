@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import uuid
+from typing import Any
 
 import requests
 from dotenv import load_dotenv
@@ -21,7 +22,7 @@ def _print_response(response: requests.Response) -> None:
 
 
 def send_test_event() -> None:
-    """Send a sample ticket batch event to the local triazh endpoint."""
+    """Send a sample ticket batch event to the local Triazh endpoint."""
     load_dotenv()
     api_key = os.getenv("TRIAZH_API_KEY")
     if not api_key:
@@ -33,7 +34,7 @@ def send_test_event() -> None:
         "Authorization": f"Bearer {api_key}",
         "Idempotency-Key": str(uuid.uuid4()),
     }
-    payload = {
+    payload: dict[str, Any] = {
         "event_id": f"evt-{uuid.uuid4()}",
         "event_type": "test_tickets",
         "tickets": [
@@ -59,7 +60,7 @@ def send_test_event() -> None:
 
 
 def get_batch_info(batch_id: str) -> None:
-    """Fetch batch metadata and status from the local triazh endpoint."""
+    """Fetch batch metadata and status from the local Triazh endpoint."""
     url = f"{BASE_URL}/batches/{batch_id}"
     response = requests.get(url, timeout=30)
     _print_response(response)
@@ -68,7 +69,7 @@ def get_batch_info(batch_id: str) -> None:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments for selecting GET or POST request."""
     parser = argparse.ArgumentParser(
-        description="Send a GET or POST request to the triazh API."
+        description="Send a GET or POST request to the Triazh API."
     )
     parser.add_argument(
         "method",
@@ -87,7 +88,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Run the selected request against the local triazh endpoint."""
+    """Run the selected request against the local Triazh endpoint."""
     args = parse_args(argv)
     if args.method == "POST":
         send_test_event()

@@ -9,9 +9,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from openai import AsyncOpenAI
 
-from triazh.database import init_db
-from triazh.router import router
-from triazh.settings import Settings
+from triazh.api.router import router
+from triazh.application.settings import Settings
+from triazh.database.database import init_db
 
 logger = logging.getLogger(__name__)
 

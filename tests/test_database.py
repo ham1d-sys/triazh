@@ -2,7 +2,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from triazh.database import (
+from triazh.database.database import (
     create_batch,
     get_batch,
     get_triaged_keys,
@@ -42,11 +42,15 @@ def test_init_db_and_batch_lifecycle(tmp_path: Path) -> None:
     )
 
     with sqlite3.connect(db_path) as conn:
-        row = conn.execute("SELECT status, finished_at, error FROM batches WHERE batch_id = 'batch-1'").fetchone()
+        row = conn.execute(
+            "SELECT status, finished_at, error FROM batches WHERE batch_id = 'batch-1'"
+        ).fetchone()
     assert row == ("succeeded", "2026-08-19T07:12:05Z", None)
 
 
-def test_get_triaged_keys_only_returns_triaged_outcomes(tmp_path: Path) -> None:
+def test_get_triaged_keys_only_returns_triaged_outcomes(
+    tmp_path: Path,
+) -> None:
     db_path = tmp_path / "test.db"
     init_db(db_path)
     create_batch(

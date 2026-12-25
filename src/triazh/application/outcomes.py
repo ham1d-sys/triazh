@@ -1,8 +1,8 @@
 from typing import Any
 
-from triazh.hashing import ticket_key
-from triazh.triage import TriageProcessor
-from triazh.validate import TICKET_FIELDNAMES
+from triazh.application.hashing import ticket_key
+from triazh.application.triage import TriageProcessor
+from triazh.application.validate import TICKET_FIELDNAMES
 
 
 def _outcome_row(

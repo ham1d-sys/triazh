@@ -10,16 +10,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from triazh.batch_init import initialize_batch
-from triazh.batch_service import run_batch_triage
-from triazh.database import get_batch, has_idempotency_key
-from triazh.manifest import RunStatus
-from triazh.schema import (
+from triazh.api.schema import (
     BatchAcceptedResponse,
     BatchInfoResponse,
     EventSchema,
 )
-from triazh.validate import validate_tickets
+from triazh.application.batch_init import initialize_batch
+from triazh.application.batch_service import run_batch_triage
+from triazh.application.manifest import RunStatus
+from triazh.application.validate import validate_tickets
+from triazh.database.database import get_batch, has_idempotency_key
 
 logger = logging.getLogger(__name__)
 
@@ -133,9 +133,7 @@ async def process_tickets(
     )
 
 
-@router.get(
-  "/batches/{id}", response_model=BatchInfoResponse
-)
+@router.get("/batches/{id}", response_model=BatchInfoResponse)
 async def return_batch_info(id: str, request: Request) -> BatchInfoResponse:
     """Return stored metadata and status for a single batch."""
     batch = get_batch(request.app.state.db_path, id)

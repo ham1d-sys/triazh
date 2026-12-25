@@ -1,4 +1,4 @@
-from triazh.manifest import RunStatus
+from triazh.application.manifest import RunStatus
 
 run_status = ", ".join(f"'{status.value}'" for status in RunStatus)
 

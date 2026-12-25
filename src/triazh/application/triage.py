@@ -15,11 +15,11 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
-from triazh.hashing import TicketKey, ticket_key
-from triazh.schema import TriageSchema
+from triazh.api.schema import TriageSchema
+from triazh.application.hashing import TicketKey, ticket_key
 
 if TYPE_CHECKING:
-    from triazh.settings import Settings
+    from triazh.application.settings import Settings
 
 
 logger = getLogger(__name__)
@@ -111,26 +111,24 @@ class TriageProcessor:
         )(self._triage_ticket_once)
 
     def _ticket_row(
-        self,
-        ticket: dict[str, str],
-        **extra: str
+        self, ticket: dict[str, str], **extra: str
     ) -> dict[str, str]:
-        return {**{name: ticket[name] for name in self.ticket_fieldnames}, **extra}
+        return {
+            **{name: ticket[name] for name in self.ticket_fieldnames},
+            **extra,
+        }
 
     def _mark_attempted(self, ticket: dict[str, str]) -> None:
         self.attempted_keys.add(ticket_key(ticket, self.ticket_fieldnames))
 
     def _record_needs_review(
-        self,
-        ticket: dict[str, str],
-        reason: str
+        self, ticket: dict[str, str], reason: str
     ) -> None:
         self.needs_review.append(self._ticket_row(ticket, reason=reason))
         self._mark_attempted(ticket)
 
     async def _triage_ticket_once(
-        self,
-        ticket: dict[str, str]
+        self, ticket: dict[str, str]
     ) -> TriageResult:
         """Triage a single ticket using the OpenAI API."""
         response = await self.client.responses.parse(
@@ -143,8 +141,10 @@ class TriageProcessor:
                 {
                     "role": "user",
                     "content": json.dumps(
-                        {name: ticket[name]
-                            for name in self.settings.llm_ticket_fields},
+                        {
+                            name: ticket[name]
+                            for name in self.settings.llm_ticket_fields
+                        },
                         ensure_ascii=False,
                     ),
                 },
@@ -164,7 +164,7 @@ class TriageProcessor:
                     )
                 return Triaged(
                     triage=TriageSchema(**response.output_parsed.model_dump())
-                    )
+                )
 
         return NeedsReview(review_reason=ReviewReason.USELESS_RESPONSE)
 
@@ -181,10 +181,8 @@ class TriageProcessor:
     def _sort_in_input_order(self) -> None:
         """Restore triaged, needs_review, and not_triaged lists to input ticket order."""
         order = {
-            ticket_key(
-                ticket,
-                self.ticket_fieldnames
-            ): index for index, ticket in enumerate(self.tickets)
+            ticket_key(ticket, self.ticket_fieldnames): index
+            for index, ticket in enumerate(self.tickets)
         }
         for rows in (self.triaged, self.needs_review, self.not_triaged):
             rows.sort(
@@ -198,16 +196,18 @@ class TriageProcessor:
         """Record unattempted tickets and raise the error that aborted triage."""
         unexpected_error = next(
             (
-                result for result in results if isinstance(result, BaseException)
+                result
+                for result in results
+                if isinstance(result, BaseException)
             ),
-            None
+            None,
         )
         if unexpected_error is not None:
             raise unexpected_error
 
         raise TriageAbortedError(
-            f"Hit {
-                self.settings.abort_count} consecutive API connection, rate-limit or internal server errors"
+            f"Hit {self.settings.abort_count} consecutive API connection, "
+            "rate-limit or internal server errors"
         )
 
     async def triage_tickets(self) -> None:
@@ -225,12 +225,15 @@ class TriageProcessor:
                     triage_result = await self.triage_ticket(ticket)
                 except self.settings.retry_exceptions as e:
                     logger.warning(
-                        f"Ticket {ticket.get('ticket_id')} failed with {
-                            type(e).__name__} "
+                        f"Ticket {ticket.get('ticket_id')} failed with "
+                        f"{type(e).__name__} "
                         f"after {self.settings.stop_count} triage attempts."
                     )
-                    self.not_triaged.append(self._ticket_row(
-                        ticket, reason=NotTriagedReason.RETRY_EXHAUSTED))
+                    self.not_triaged.append(
+                        self._ticket_row(
+                            ticket, reason=NotTriagedReason.RETRY_EXHAUSTED
+                        )
+                    )
                     self._mark_attempted(ticket)
                     tracker.record_failure()
                 except Exception:
@@ -238,27 +241,41 @@ class TriageProcessor:
                     raise
                 else:
                     if isinstance(triage_result, Triaged):
-                        self.triaged.append(self._ticket_row(
-                            ticket, **triage_result.triage.model_dump()))
+                        self.triaged.append(
+                            self._ticket_row(
+                                ticket, **triage_result.triage.model_dump()
+                            )
+                        )
                         self._mark_attempted(ticket)
                     else:
                         self._record_needs_review(
-                            ticket, triage_result.review_reason)
+                            ticket, triage_result.review_reason
+                        )
                     tracker.record_success()
 
-        results = await asyncio.gather(*(triage_with_limit(ticket) for ticket in pending), return_exceptions=True)
+        results = await asyncio.gather(
+            *(triage_with_limit(ticket) for ticket in pending),
+            return_exceptions=True,
+        )
 
         if tracker.tripped:
             for ticket in pending:
-                if ticket_key(ticket, self.ticket_fieldnames) not in self.attempted_keys:
-                    self.not_triaged.append(self._ticket_row(
-                        ticket, reason=NotTriagedReason.ABORTED))
+                if (
+                    ticket_key(ticket, self.ticket_fieldnames)
+                    not in self.attempted_keys
+                ):
+                    self.not_triaged.append(
+                        self._ticket_row(
+                            ticket, reason=NotTriagedReason.ABORTED
+                        )
+                    )
 
         self._sort_in_input_order()
 
         if self.needs_review:
             logger.warning(
-                f"{len(self.needs_review)} tickets couldn't be classified and need review.")
+                f"{len(self.needs_review)} tickets couldn't be classified and need review."
+            )
 
         if tracker.tripped:
             self._finish_aborted(results)

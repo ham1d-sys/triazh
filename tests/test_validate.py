@@ -4,8 +4,8 @@ from datetime import datetime
 import pytest
 from pydantic import ValidationError
 
-from triazh.schema import TicketSchema
-from triazh.validate import validate_ticket, validate_tickets
+from triazh.api.schema import TicketSchema
+from triazh.application.validate import validate_ticket, validate_tickets
 
 
 def make_ticket(**overrides: str | datetime) -> TicketSchema:
@@ -63,7 +63,9 @@ def test_invalid_sender_marks_ticket_invalid():
     valid, invalid = validate_tickets([ticket])
     assert valid == []
     assert len(invalid) == 1
-    assert "`sender` field is not a valid email address" in invalid[0]["reason"]
+    assert (
+        "`sender` field is not a valid email address" in invalid[0]["reason"]
+    )
 
 
 def test_multiple_check_failures_append_reasons():
@@ -72,7 +74,9 @@ def test_multiple_check_failures_append_reasons():
     assert valid == []
     assert len(invalid) == 1
     assert "`body` field is under 3 characters." in invalid[0]["reason"]
-    assert "`sender` field is not a valid email address" in invalid[0]["reason"]
+    assert (
+        "`sender` field is not a valid email address" in invalid[0]["reason"]
+    )
     assert "; " in invalid[0]["reason"]
 
 
@@ -101,7 +105,9 @@ def test_duplicates_skip_gate_failed_and_preserve_order_on_post_gate_invalid():
     post_gate_1 = make_ticket(body="hi")
     post_gate_2 = make_ticket(body="hi")
 
-    valid, invalid = validate_tickets([gate_failed_1, gate_failed_2, post_gate_1, post_gate_2])
+    valid, invalid = validate_tickets(
+        [gate_failed_1, gate_failed_2, post_gate_1, post_gate_2]
+    )
     assert valid == []
     assert len(invalid) == 4
     assert invalid[0]["reason"] == "Empty expected field(s)."
@@ -119,11 +125,22 @@ def test_validate_tickets_logs_tallied_warnings(caplog):
     first = make_ticket()
     dup = make_ticket()
 
-    with caplog.at_level(logging.WARNING, logger="triazh.validate"):
+    with caplog.at_level(
+        logging.WARNING, logger="triazh.application.validate"
+    ):
         validate_tickets([empty, short_body, bad_sender, first, dup])
 
     messages = [record.message for record in caplog.records]
     assert "Found 1 tickets with empty field(s)." in messages
-    assert "Found 1 ticket(s) whose `body` field is under 3 characters." in messages
-    assert "Found 1 ticket(s) whose `sender` field doesn't match an email address' format." in messages
-    assert "Found 1 duplicate ticket(s) (same `ticket_id` and content)." in messages
+    assert (
+        "Found 1 ticket(s) whose `body` field is under 3 characters."
+        in messages
+    )
+    assert (
+        "Found 1 ticket(s) whose `sender` field doesn't match an email address' format."
+        in messages
+    )
+    assert (
+        "Found 1 duplicate ticket(s) (same `ticket_id` and content)."
+        in messages
+    )

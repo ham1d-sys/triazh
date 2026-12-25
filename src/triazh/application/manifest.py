@@ -44,10 +44,16 @@ class CountsInfo:
     triaged: int = 0
     needs_review: int = 0
     not_triaged: int = 0
-  
+
 
 def git(*args: str, repo: Path | str = Path(".")) -> str:
-    result = subprocess.run(["git", *args], cwd=Path(repo), capture_output=True, text=True, check=True)
+    result = subprocess.run(
+        ["git", *args],
+        cwd=Path(repo),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     return result.stdout.strip()
 
 

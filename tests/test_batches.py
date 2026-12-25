@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
+from triazh.application.settings import Settings
 from triazh.main import app
-from triazh.settings import Settings
 
 
 def _make_ticket(ticket_id: str = "T01") -> dict[str, Any]:

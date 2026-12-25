@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from triazh.endpoint import router as endpoint_router
+from triazh.api.endpoint import router as endpoint_router
 
 router = APIRouter()
 

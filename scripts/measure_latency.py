@@ -16,8 +16,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
-from triazh.settings import Settings
-from triazh.triage import TriageProcessor
+from triazh.application.settings import Settings
+from triazh.application.triage import TriageProcessor
 
 ROOT = Path(__file__).resolve().parent.parent
 TICKET_FIELDNAMES = ("ticket_id", "sender", "subject", "body", "received_at")
@@ -29,7 +29,11 @@ def load_tickets_csv(path: Path) -> list[dict[str, str]]:
 
 
 def percentile(sorted_values: list[float], p: float) -> float:
-    return sorted_values[min(len(sorted_values) - 1, math.ceil(p / 100 * len(sorted_values)) - 1)]
+    return sorted_values[
+        min(
+            len(sorted_values) - 1, math.ceil(p / 100 * len(sorted_values)) - 1
+        )
+    ]
 
 
 async def measure(
@@ -45,11 +49,17 @@ async def measure(
         max_retries=0,
     )
     processor = TriageProcessor(settings, client, tickets, TICKET_FIELDNAMES)
-    single_call = processor.triage_ticket.__wrapped__  # skip tenacity so retries don't skew timings
+    single_call = (
+        processor.triage_ticket.__wrapped__
+    )  # skip tenacity so retries don't skew timings
     total = passes * len(tickets)
     calls = (ticket for _ in range(passes) for ticket in tickets)
     for number, ticket in enumerate(calls, start=1):
-        print(f"[{number}/{total}] {ticket['ticket_id']} ... ", end="", flush=True)
+        print(
+            f"[{number}/{total}] {ticket['ticket_id']} ... ",
+            end="",
+            flush=True,
+        )
         start = time.perf_counter()
         try:
             await single_call(ticket)
@@ -64,8 +74,14 @@ async def measure(
 def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input", type=Path, default=ROOT / "data" / "input" / "support_tickets_test.csv")
-    parser.add_argument("--passes", type=int, default=3, help="times to run the whole file")
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=ROOT / "data" / "input" / "support_tickets_test.csv",
+    )
+    parser.add_argument(
+        "--passes", type=int, default=3, help="times to run the whole file"
+    )
     args = parser.parse_args()
 
     tickets = load_tickets_csv(args.input)
@@ -86,7 +102,9 @@ def main() -> None:
     )
     if len(durations) < 100:
         print("note: under 100 samples, so p99 is effectively the max")
-    print(f"suggested timeout (2 x p99): {math.ceil(2 * percentile(durations, 99))}s")
+    print(
+        f"suggested timeout (2 x p99): {math.ceil(2 * percentile(durations, 99))}s"
+    )
 
 
 if __name__ == "__main__":

@@ -4,8 +4,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from triazh.db_schema import SCHEMA_SQL
-from triazh.hashing import TicketKey
+from triazh.application.hashing import TicketKey
+from triazh.database.db_schema import SCHEMA_SQL
 
 
 @contextmanager
@@ -56,12 +56,16 @@ def has_idempotency_key(db_path: Path | str, idempotency_key: str) -> bool:
         return row is not None
 
 
-def get_triaged_keys(db_path: Path | str, keys: list[TicketKey]) -> set[TicketKey]:
+def get_triaged_keys(
+    db_path: Path | str, keys: list[TicketKey]
+) -> set[TicketKey]:
     """Return the subset of keys that already have a 'triaged' outcome in the database."""
     if not keys:
         return set()
 
-    candidate_ids = sorted({ticket_id for ticket_id, _ in keys if ticket_id is not None})
+    candidate_ids = sorted(
+        {ticket_id for ticket_id, _ in keys if ticket_id is not None}
+    )
     if not candidate_ids:
         return set()
 
@@ -73,7 +77,11 @@ def get_triaged_keys(db_path: Path | str, keys: list[TicketKey]) -> set[TicketKe
             f"WHERE ticket_status = 'triaged' AND ticket_id IN ({placeholders})",
             candidate_ids,
         ).fetchall()
-    return {(ticket_id, content_hash) for ticket_id, content_hash in rows if (ticket_id, content_hash) in key_set}
+    return {
+        (ticket_id, content_hash)
+        for ticket_id, content_hash in rows
+        if (ticket_id, content_hash) in key_set
+    }
 
 
 def create_batch(

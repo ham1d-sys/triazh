@@ -13,16 +13,16 @@ import csv
 import json
 import sys
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
-from triazh.schema import TicketSchema
-from triazh.settings import Settings
-from triazh.triage import TriageAbortedError, TriageProcessor
-from triazh.validate import validate_tickets
+from triazh.api.schema import TicketSchema
+from triazh.application.settings import Settings
+from triazh.application.triage import TriageAbortedError, TriageProcessor
+from triazh.application.validate import validate_tickets
 
 OVERALL_TARGET = 0.90
 EDGE_TARGET = 0.80
@@ -49,7 +49,9 @@ def load_tickets_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(csv_file))
 
 
-def index_by_ticket_id(rows: list[dict[str, str]]) -> dict[str, dict[str, str]]:
+def index_by_ticket_id(
+    rows: list[dict[str, str]],
+) -> dict[str, dict[str, str]]:
     return {ticket_id_key(row): row for row in rows}
 
 
@@ -117,9 +119,23 @@ def score_results(
                 )
             )
         elif ticket_id in invalid:
-            misses.append((gold_row["ticket_id"], is_edge, gold_row["subject"], "wrongly rejected by validator"))
+            misses.append(
+                (
+                    gold_row["ticket_id"],
+                    is_edge,
+                    gold_row["subject"],
+                    "wrongly rejected by validator",
+                )
+            )
         else:
-            misses.append((gold_row["ticket_id"], is_edge, gold_row["subject"], "not found in triage output"))
+            misses.append(
+                (
+                    gold_row["ticket_id"],
+                    is_edge,
+                    gold_row["subject"],
+                    "not found in triage output",
+                )
+            )
 
     caught = 0
     validation_fails: list[tuple[str, str]] = []
@@ -129,11 +145,22 @@ def score_results(
             caught += 1
             if gold_row["invalid_reason"] not in invalid[ticket_id]["reason"]:
                 validation_fails.append(
-                    (gold_row["ticket_id"], f"rejected, but reason differs: {invalid[ticket_id]['reason']}")
+                    (
+                        gold_row["ticket_id"],
+                        f"rejected, but reason differs: {invalid[ticket_id]['reason']}",
+                    )
                 )
         else:
-            where = "triaged" if ticket_id in triaged else "needs_review" if ticket_id in review else "no output"
-            validation_fails.append((gold_row["ticket_id"], f"NOT rejected (found in {where})"))
+            where = (
+                "triaged"
+                if ticket_id in triaged
+                else "needs_review"
+                if ticket_id in review
+                else "no output"
+            )
+            validation_fails.append(
+                (gold_row["ticket_id"], f"NOT rejected (found in {where})")
+            )
 
     overall = both / len(valid)
     edge = edge_both / edge_total if edge_total else 0.0
@@ -141,8 +168,12 @@ def score_results(
     print("=== Triage (valid tickets, category AND urgency must match) ===")
     overall_status = "PASS" if overall >= OVERALL_TARGET else "FAIL"
     edge_status = "PASS" if edge >= EDGE_TARGET else "FAIL"
-    print(f"Overall : {format_percentage(both, len(valid))}   target {OVERALL_TARGET:.0%}  -> {overall_status}")
-    print(f"Edge    : {format_percentage(edge_both, edge_total)}   target {EDGE_TARGET:.0%}  -> {edge_status}")
+    print(
+        f"Overall : {format_percentage(both, len(valid))}   target {OVERALL_TARGET:.0%}  -> {overall_status}"
+    )
+    print(
+        f"Edge    : {format_percentage(edge_both, edge_total)}   target {EDGE_TARGET:.0%}  -> {edge_status}"
+    )
     print(f"Normal  : {format_percentage(normal_both, normal_total)}")
     print(f"Category only: {format_percentage(cat_ok, len(valid))}")
     print(f"Urgency only : {format_percentage(urg_ok, len(valid))}")
@@ -176,14 +207,20 @@ def score_results(
         "urgency_only": {"correct": urg_ok, "total": len(valid)},
         "validation": {"correct": caught, "total": len(bad)},
     }
-    with open(results_dir / "summary.json", "w", encoding="utf-8") as summary_file:
+    with open(
+        results_dir / "summary.json", "w", encoding="utf-8"
+    ) as summary_file:
         json.dump(summary, summary_file, indent=2)
 
-    with open(results_dir / "misses.csv", "w", encoding="utf-8", newline="") as misses_file:
+    with open(
+        results_dir / "misses.csv", "w", encoding="utf-8", newline=""
+    ) as misses_file:
         writer = csv.writer(misses_file)
         writer.writerow(["ticket_id", "kind", "is_edge", "subject", "detail"])
         for tid, is_edge, subj, msg in misses:
-            writer.writerow([tid, "triage", "yes" if is_edge else "no", subj, msg])
+            writer.writerow(
+                [tid, "triage", "yes" if is_edge else "no", subj, msg]
+            )
         for tid, msg in validation_fails:
             writer.writerow([tid, "validation", "", "", msg])
     print(f"\nResults saved to {results_dir.relative_to(ROOT)}/")
@@ -203,7 +240,11 @@ def score_results(
 
 def print_combined(totals: Counter[str], file_count: int) -> None:
     overall = totals["both"] / totals["valid"]
-    edge = totals["edge_both"] / totals["edge_total"] if totals["edge_total"] else 0.0
+    edge = (
+        totals["edge_both"] / totals["edge_total"]
+        if totals["edge_total"]
+        else 0.0
+    )
     overall_status = "PASS" if overall >= OVERALL_TARGET else "FAIL"
     edge_status = "PASS" if edge >= EDGE_TARGET else "FAIL"
     print(f"\n{'=' * 60}\n=== Combined ({file_count} input files) ===")
@@ -215,10 +256,18 @@ def print_combined(totals: Counter[str], file_count: int) -> None:
         f"Edge    : {format_percentage(totals['edge_both'], totals['edge_total'])}   "
         f"target {EDGE_TARGET:.0%}  -> {edge_status}"
     )
-    print(f"Normal  : {format_percentage(totals['normal_both'], totals['normal_total'])}")
-    print(f"Category only: {format_percentage(totals['cat_ok'], totals['valid'])}")
-    print(f"Urgency only : {format_percentage(totals['urg_ok'], totals['valid'])}")
-    print(f"Validation rejected correctly: {format_percentage(totals['caught'], totals['bad'])}")
+    print(
+        f"Normal  : {format_percentage(totals['normal_both'], totals['normal_total'])}"
+    )
+    print(
+        f"Category only: {format_percentage(totals['cat_ok'], totals['valid'])}"
+    )
+    print(
+        f"Urgency only : {format_percentage(totals['urg_ok'], totals['valid'])}"
+    )
+    print(
+        f"Validation rejected correctly: {format_percentage(totals['caught'], totals['bad'])}"
+    )
 
 
 async def run_and_score() -> None:
@@ -228,9 +277,13 @@ async def run_and_score() -> None:
 
     inputs: list[tuple[Path, Path]] = []
     for gold_path in gold_paths:
-        input_path = INPUT_DIR / (gold_path.name.removesuffix(GOLD_SUFFIX) + ".csv")
+        input_path = INPUT_DIR / (
+            gold_path.name.removesuffix(GOLD_SUFFIX) + ".csv"
+        )
         if not input_path.exists():
-            sys.exit(f"Missing input CSV {input_path} for gold file {gold_path.name}.")
+            sys.exit(
+                f"Missing input CSV {input_path} for gold file {gold_path.name}."
+            )
         inputs.append((input_path, gold_path))
 
     settings = Settings.from_environment()
@@ -240,13 +293,17 @@ async def run_and_score() -> None:
         max_retries=0,
     )
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
+    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%SZ")
     totals: Counter[str] = Counter()
 
     for input_path, gold_path in inputs:
         tickets = load_tickets_csv(input_path)
-        valid_tickets, invalid_tickets = validate_tickets(tickets, TICKET_SCHEMA)
-        processor = TriageProcessor(settings, client, valid_tickets, TICKET_SCHEMA.fieldnames)
+        valid_tickets, invalid_tickets = validate_tickets(
+            tickets, TICKET_SCHEMA
+        )
+        processor = TriageProcessor(
+            settings, client, valid_tickets, TICKET_SCHEMA.fieldnames
+        )
         try:
             await processor.triage_tickets()
         except TriageAbortedError as error:
