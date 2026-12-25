@@ -15,6 +15,8 @@ def _env_int(name: str, default: int) -> int:
 class Settings:
     openai_api_key: str = field(repr=False)
     system_prompt: str
+    notion_api_key: str = field(repr=False)
+    notion_data_source_id: str
     model: str = "gpt-5.6-luna"
     max_batch_size: int = 100
     max_concurrency: int = 5
@@ -23,6 +25,9 @@ class Settings:
     max_wait: int = 10
     stop_count: int = 6
     api_timeout_seconds: int = 10
+    notion_api_version: str = "2026-12-01"
+    notion_timeout_seconds: int = 10
+    notion_max_attempts: int = 6
     llm_ticket_fields: tuple[str, ...] = ("sender", "subject", "body")
     retry_exceptions: tuple[type[BaseException], ...] = (
         APIConnectionError,
@@ -33,6 +38,10 @@ class Settings:
     def __post_init__(self) -> None:
         if not self.system_prompt.strip():
             raise ValueError("system_prompt must not be empty.")
+        if not self.notion_api_key.strip():
+            raise ValueError("NOTION_API_KEY must not be empty.")
+        if not self.notion_data_source_id.strip():
+            raise ValueError("NOTION_DATA_SOURCE_ID must not be empty.")
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -44,6 +53,8 @@ class Settings:
         )
         return cls(
             openai_api_key=os.environ["OPENAI_API_KEY"],
+            notion_api_key=os.environ["NOTION_API_KEY"],
+            notion_data_source_id=os.environ["NOTION_DATA_SOURCE_ID"],
             model=os.getenv("TRIAZH_MODEL", cls.model),
             max_batch_size=_env_int(
                 "TRIAZH_MAX_BATCH_SIZE", cls.max_batch_size

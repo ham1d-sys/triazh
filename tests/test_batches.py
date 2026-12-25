@@ -45,8 +45,22 @@ def _make_ok_response() -> MagicMock:
 
 def _configure_env(monkeypatch: pytest.MonkeyPatch, db_path: Path) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("NOTION_API_KEY", "test-notion-key")
+    monkeypatch.setenv("NOTION_DATA_SOURCE_ID", "test-ds-id")
     monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
     monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+
+
+def _mock_notion_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.headers = {}
+    mock_resp.text = ""
+    mock_resp.json.return_value = {"id": "notion-page-1"}
+    monkeypatch.setattr(
+        "triazh.application.write.requests.post",
+        lambda *args, **kwargs: mock_resp,
+    )
 
 
 def _mock_openai_client() -> MagicMock:
@@ -67,6 +81,7 @@ def test_post_tickets_batch_size_limits(
     expected_status: int,
 ) -> None:
     _configure_env(monkeypatch, tmp_path / "test.db")
+    _mock_notion_success(monkeypatch)
     monkeypatch.setenv("TRIAZH_MAX_BATCH_SIZE", "3")
 
     with TestClient(app) as client:
@@ -84,6 +99,7 @@ def test_get_batch_info_found_and_missing(
     tmp_path: Path,
 ) -> None:
     _configure_env(monkeypatch, tmp_path / "test.db")
+    _mock_notion_success(monkeypatch)
 
     with TestClient(app) as client:
         app.state.client = _mock_openai_client()
@@ -129,15 +145,23 @@ def test_settings_hides_api_key_and_guards_empty_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with pytest.raises(ValueError, match="system_prompt"):
-        Settings(openai_api_key="secret-key", system_prompt="   ")
+        Settings(
+            openai_api_key="secret-key",
+            system_prompt="   ",
+            notion_api_key="notion-secret",
+            notion_data_source_id="ds-id",
+        )
 
     monkeypatch.setenv("OPENAI_API_KEY", "secret-key")
+    monkeypatch.setenv("NOTION_API_KEY", "notion-secret")
+    monkeypatch.setenv("NOTION_DATA_SOURCE_ID", "ds-id")
     monkeypatch.setenv("TRIAZH_MAX_BATCH_SIZE", "25")
     monkeypatch.setenv("TRIAZH_MAX_CONCURRENCY", "8")
     monkeypatch.setenv("TRIAZH_API_TIMEOUT_SECONDS", "15")
 
     loaded = Settings.from_environment()
     assert "secret-key" not in repr(loaded)
+    assert "notion-secret" not in repr(loaded)
     assert loaded.max_batch_size == 25
     assert loaded.max_concurrency == 8
     assert loaded.api_timeout_seconds == 15

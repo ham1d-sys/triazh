@@ -17,6 +17,14 @@ class RunStatus(StrEnum):
     FAILED = "failed"
 
 
+class DeliveryStatus(StrEnum):
+    PENDING = "pending"
+    WRITING = "writing"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
 @dataclass
 class CodeInfo:
     git_sha: str

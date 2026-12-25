@@ -44,7 +44,11 @@ def make_tickets(count: int) -> list[dict[str, str]]:
 def make_settings(**overrides: Any) -> Settings:
     """Create Settings without a semaphore attribute."""
     return Settings(
-        openai_api_key="test-key", system_prompt="test prompt", **overrides
+        openai_api_key="test-key",
+        system_prompt="test prompt",
+        notion_api_key="test-notion-key",
+        notion_data_source_id="test-ds-id",
+        **overrides,
     )
 
 

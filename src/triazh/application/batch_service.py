@@ -12,7 +12,12 @@ from openai import AsyncOpenAI
 from triazh.api.schema import EventSchema, TicketSchema
 from triazh.application.batch_init import utc_now_iso
 from triazh.application.hashing import ticket_key
-from triazh.application.manifest import CountsInfo, Manifest, RunStatus
+from triazh.application.manifest import (
+    CountsInfo,
+    DeliveryStatus,
+    Manifest,
+    RunStatus,
+)
 from triazh.application.outcomes import build_outcome_rows
 from triazh.application.settings import Settings
 from triazh.application.triage import TriageAbortedError, TriageProcessor
@@ -21,10 +26,15 @@ from triazh.application.validate import (
     ticket_to_dict,
     validate_tickets,
 )
+from triazh.application.write import (
+    NotionWriteResult,
+    write_tickets_to_notion,
+)
 from triazh.database.database import (
     get_triaged_keys,
     insert_ticket_outcomes,
     update_batch,
+    update_ticket_delivery,
 )
 
 module_logger = logging.getLogger(__name__)
@@ -44,7 +54,7 @@ class BatchRunResult:
     error: str | None = None
 
 
-async def run_batch_triage(
+async def process_batch(
     *,
     db_path: Path | str,
     settings: Settings,
@@ -55,7 +65,7 @@ async def run_batch_triage(
     validate_fn: ValidateFn = validate_tickets,
     log: logging.Logger = module_logger,
 ) -> BatchRunResult:
-    """Validate, deduplicate, triage, and persist outcomes for a batch."""
+    """Validate, deduplicate, triage, persist, and write a ticket batch."""
     valid_tickets, invalid_tickets = validate_fn(data.tickets)
     valid_dicts = [ticket_to_dict(ticket) for ticket in valid_tickets]
     valid_keys = [
@@ -121,14 +131,6 @@ async def run_batch_triage(
         )
 
     finished_at = utc_now_iso()
-    manifest.status = status
-    manifest.counts = counts
-    manifest.needs_review_breakdown = dict(
-        Counter(row["reason"] for row in processor.needs_review)
-    )
-    manifest.finished_at = finished_at
-    manifest.error = error
-
     outcome_rows = build_outcome_rows(
         invalid_tickets, skipped_tickets, processor
     )
@@ -138,6 +140,60 @@ async def run_batch_triage(
         rows=outcome_rows,
         updated_at=finished_at,
     )
+
+    if processor.triaged or processor.needs_review:
+
+        def _mark_writing(ticket_id: str) -> None:
+            update_ticket_delivery(
+                db_path,
+                batch_id=manifest.batch_id,
+                ticket_id=ticket_id,
+                delivery_status=DeliveryStatus.WRITING.value,
+                external_ref=None,
+                updated_at=utc_now_iso(),
+            )
+
+        def _mark_finished(result: NotionWriteResult) -> None:
+            delivery = (
+                DeliveryStatus.DELIVERED
+                if result.delivered
+                else DeliveryStatus.FAILED
+            )
+            update_ticket_delivery(
+                db_path,
+                batch_id=manifest.batch_id,
+                ticket_id=result.ticket_id,
+                delivery_status=delivery.value,
+                external_ref=result.page_id,
+                updated_at=utc_now_iso(),
+            )
+
+        write_results = await asyncio.to_thread(
+            write_tickets_to_notion,
+            triaged=processor.triaged,
+            needs_review=processor.needs_review,
+            settings=settings,
+            on_start=_mark_writing,
+            on_finish=_mark_finished,
+        )
+        failed_writes = sum(1 for item in write_results if not item.delivered)
+        if failed_writes:
+            notion_error = (
+                f"{failed_writes} ticket(s) failed to write to Notion."
+            )
+            error = f"{error}; {notion_error}" if error else notion_error
+            if status != RunStatus.FAILED:
+                status = RunStatus.COMPLETED_WITH_ERRORS
+
+    finished_at = utc_now_iso()
+    manifest.status = status
+    manifest.counts = counts
+    manifest.needs_review_breakdown = dict(
+        Counter(row["reason"] for row in processor.needs_review)
+    )
+    manifest.finished_at = finished_at
+    manifest.error = error
+
     update_batch(
         db_path,
         batch_id=manifest.batch_id,

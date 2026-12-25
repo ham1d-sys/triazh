@@ -159,6 +159,7 @@ def insert_ticket_outcomes(
             row["ticket_id"],
             row.get("content_hash"),
             row["ticket_status"],
+            row.get("delivery_status", "pending"),
             row.get("category"),
             row.get("urgency"),
             row.get("review_reason"),
@@ -172,9 +173,37 @@ def insert_ticket_outcomes(
             """
             INSERT OR IGNORE INTO tickets (
                 batch_id, ticket_id, content_hash, ticket_status,
-                category, urgency, review_reason, external_ref, updated_at
+                delivery_status, category, urgency, review_reason,
+                external_ref, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             params,
+        )
+
+
+def update_ticket_delivery(
+    db_path: Path | str,
+    *,
+    batch_id: str,
+    ticket_id: str,
+    delivery_status: str,
+    external_ref: str | None = None,
+    updated_at: str,
+) -> None:
+    """Update a ticket's Notion delivery status and optional page reference."""
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE tickets
+            SET delivery_status = ?, external_ref = ?, updated_at = ?
+            WHERE batch_id = ? AND ticket_id = ?
+            """,
+            (
+                delivery_status,
+                external_ref,
+                updated_at,
+                batch_id,
+                ticket_id,
+            ),
         )

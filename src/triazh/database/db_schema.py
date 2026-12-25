@@ -1,6 +1,7 @@
-from triazh.application.manifest import RunStatus
+from triazh.application.manifest import DeliveryStatus, RunStatus
 
 run_status = ", ".join(f"'{status.value}'" for status in RunStatus)
+delivery_status = ", ".join(f"'{status.value}'" for status in DeliveryStatus)
 
 SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS batches (
@@ -26,6 +27,9 @@ CREATE TABLE IF NOT EXISTS tickets (
     ticket_status TEXT NOT NULL CHECK (
         ticket_status IN ('invalid', 'skipped', 'triaged',
                           'needs_review', 'not_triaged')
+    ),
+    delivery_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+        delivery_status IN ({delivery_status})
     ),
     category TEXT,
     urgency TEXT,

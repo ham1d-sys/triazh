@@ -16,7 +16,7 @@ from triazh.api.schema import (
     EventSchema,
 )
 from triazh.application.batch_init import initialize_batch
-from triazh.application.batch_service import run_batch_triage
+from triazh.application.batch_service import process_batch
 from triazh.application.manifest import RunStatus
 from triazh.application.validate import validate_tickets
 from triazh.database.database import get_batch, has_idempotency_key
@@ -110,7 +110,7 @@ async def process_tickets(
             content={"detail": "Duplicate idempotency key."},
         )
 
-    result = await run_batch_triage(
+    result = await process_batch(
         db_path=db_path,
         settings=settings,
         semaphore=semaphore,

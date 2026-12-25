@@ -59,13 +59,52 @@ def _make_refusal_response() -> MagicMock:
     return response
 
 
+def _configure_env(monkeypatch: pytest.MonkeyPatch, db_path: Path) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("NOTION_API_KEY", "test-notion-key")
+    monkeypatch.setenv("NOTION_DATA_SOURCE_ID", "test-ds-id")
+    monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
+    monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+
+
+def _notion_response(
+    status_code: int = 200,
+    page_id: str | None = "notion-page-1",
+    text: str = "",
+) -> MagicMock:
+    response = MagicMock()
+    response.status_code = status_code
+    response.headers = {}
+    response.text = text
+    response.json.return_value = {"id": page_id} if page_id else {}
+    return response
+
+
 def test_startup_fails_loudly_without_api_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr("triazh.main.load_dotenv", lambda: None)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("NOTION_API_KEY", "test-notion-key")
+    monkeypatch.setenv("NOTION_DATA_SOURCE_ID", "test-ds-id")
     monkeypatch.setenv("TRIAZH_DB_PATH", str(tmp_path / "test.db"))
     with pytest.raises(KeyError, match="OPENAI_API_KEY"), TestClient(app):
+        pass
+
+
+@pytest.mark.parametrize(
+    "missing_var", ["NOTION_API_KEY", "NOTION_DATA_SOURCE_ID"]
+)
+def test_startup_fails_loudly_without_notion_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, missing_var: str
+) -> None:
+    monkeypatch.setattr("triazh.main.load_dotenv", lambda: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("NOTION_API_KEY", "test-notion-key")
+    monkeypatch.setenv("NOTION_DATA_SOURCE_ID", "test-ds-id")
+    monkeypatch.delenv(missing_var, raising=False)
+    monkeypatch.setenv("TRIAZH_DB_PATH", str(tmp_path / "test.db"))
+    with pytest.raises(KeyError, match=missing_var), TestClient(app):
         pass
 
 
@@ -73,9 +112,11 @@ def test_post_tickets_succeeds_and_enforces_idempotency(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     db_path = tmp_path / "test.db"
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
-    monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+    _configure_env(monkeypatch, db_path)
+    monkeypatch.setattr(
+        "triazh.application.write.requests.post",
+        lambda *args, **kwargs: _notion_response(200, "page-t01"),
+    )
 
     with TestClient(app) as client:
         mock_openai = MagicMock()
@@ -108,7 +149,9 @@ def test_post_tickets_succeeds_and_enforces_idempotency(
             (batch_id,),
         ).fetchone()
         ticket_row = conn.execute(
-            "SELECT ticket_status, category, urgency FROM tickets WHERE batch_id = ? AND ticket_id = 'T01'",
+            "SELECT ticket_status, delivery_status, external_ref, "
+            "category, urgency FROM tickets "
+            "WHERE batch_id = ? AND ticket_id = 'T01'",
             (batch_id,),
         ).fetchone()
 
@@ -116,16 +159,18 @@ def test_post_tickets_succeeds_and_enforces_idempotency(
     assert batch_row[0] == "succeeded"
     assert batch_row[1] == "req-1"
     assert json.loads(batch_row[2])["triaged"] == 1
-    assert ticket_row == ("triaged", "bug", "low")
+    assert ticket_row == ("triaged", "delivered", "page-t01", "bug", "low")
 
 
 def test_post_tickets_mixed_valid_invalid_and_dedupe(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     db_path = tmp_path / "test.db"
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
-    monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+    _configure_env(monkeypatch, db_path)
+    monkeypatch.setattr(
+        "triazh.application.write.requests.post",
+        lambda *args, **kwargs: _notion_response(200, "page-t01"),
+    )
 
     with TestClient(app) as client:
         mock_openai = MagicMock()
@@ -181,14 +226,23 @@ def test_post_tickets_needs_review_and_abort_preserves_partial_results(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     db_path = tmp_path / "test.db"
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
-    monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+    _configure_env(monkeypatch, db_path)
+    notion_calls: list[dict[str, Any]] = []
+
+    def fake_notion_post(*args: Any, **kwargs: Any) -> MagicMock:
+        notion_calls.append(kwargs)
+        return _notion_response(200, "page-review-t01")
+
+    monkeypatch.setattr(
+        "triazh.application.write.requests.post", fake_notion_post
+    )
 
     with TestClient(app) as client:
         app.state.settings = type(app.state.settings)(
             openai_api_key="test-key",
             system_prompt="test prompt",
+            notion_api_key="test-notion-key",
+            notion_data_source_id="test-ds-id",
             abort_count=1,
             stop_count=1,
             max_concurrency=1,
@@ -219,19 +273,22 @@ def test_post_tickets_needs_review_and_abort_preserves_partial_results(
             (batch_id,),
         ).fetchone()
         ticket_rows = conn.execute(
-            "SELECT ticket_id, ticket_status, review_reason FROM tickets WHERE batch_id = ? ORDER BY ticket_id",
+            "SELECT ticket_id, ticket_status, delivery_status, "
+            "external_ref, review_reason FROM tickets "
+            "WHERE batch_id = ? ORDER BY ticket_id",
             (batch_id,),
         ).fetchall()
 
+    assert len(notion_calls) == 1
     assert batch_row is not None
     assert batch_row[0] == "failed"
     assert "consecutive" in batch_row[1]
     assert json.loads(batch_row[2])["needs_review"] == 1
     assert json.loads(batch_row[2])["not_triaged"] == 2
     assert ticket_rows == [
-        ("T01", "needs_review", "refusal"),
-        ("T02", "not_triaged", "retry_exhausted"),
-        ("T03", "not_triaged", "aborted"),
+        ("T01", "needs_review", "delivered", "page-review-t01", "refusal"),
+        ("T02", "not_triaged", "skipped", None, "retry_exhausted"),
+        ("T03", "not_triaged", "skipped", None, "aborted"),
     ]
 
 
@@ -241,9 +298,7 @@ def test_post_tickets_count_mismatch_sets_failed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     db_path = tmp_path / "test.db"
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("TRIAZH_API_KEY", "test-api-key")
-    monkeypatch.setenv("TRIAZH_DB_PATH", str(db_path))
+    _configure_env(monkeypatch, db_path)
 
     with TestClient(app) as client:
         mock_openai = MagicMock()
@@ -274,3 +329,53 @@ def test_post_tickets_count_mismatch_sets_failed(
     assert any(
         "count mismatch" in record.message.lower() for record in caplog.records
     )
+
+
+def test_partial_notion_failure_returns_202_and_completed_with_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "test.db"
+    _configure_env(monkeypatch, db_path)
+    notion_responses = iter(
+        [
+            _notion_response(200, "page-t01"),
+            _notion_response(500, None, text="notion down"),
+        ]
+    )
+    monkeypatch.setattr(
+        "triazh.application.write.requests.post",
+        lambda *args, **kwargs: next(notion_responses),
+    )
+
+    with TestClient(app) as client:
+        mock_openai = MagicMock()
+        mock_openai.responses.parse = AsyncMock(
+            return_value=_make_ok_response()
+        )
+        mock_openai.close = AsyncMock()
+        app.state.client = mock_openai
+
+        resp = client.post(
+            "/triazh/tickets",
+            json=_make_payload([_make_ticket("T01"), _make_ticket("T02")]),
+            headers={"Authorization": "Bearer test-api-key"},
+        )
+        assert resp.status_code == 202
+        batch_id = resp.json()["batch_id"]
+
+        info = client.get(f"/triazh/batches/{batch_id}")
+        assert info.status_code == 200
+        body = info.json()
+        assert body["status"] == "completed_with_errors"
+        assert "1 ticket(s) failed to write to Notion." in body["error"]
+
+    with sqlite3.connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT ticket_id, delivery_status, external_ref "
+            "FROM tickets WHERE batch_id = ? ORDER BY ticket_id",
+            (batch_id,),
+        ).fetchall()
+    assert rows == [
+        ("T01", "delivered", "page-t01"),
+        ("T02", "failed", None),
+    ]

@@ -1,6 +1,7 @@
 from typing import Any
 
 from triazh.application.hashing import ticket_key
+from triazh.application.manifest import DeliveryStatus
 from triazh.application.triage import TriageProcessor
 from triazh.application.validate import TICKET_FIELDNAMES
 
@@ -8,6 +9,7 @@ from triazh.application.validate import TICKET_FIELDNAMES
 def _outcome_row(
     ticket: dict[str, Any],
     ticket_status: str,
+    delivery_status: DeliveryStatus,
     *,
     include_triage: bool = False,
     include_reason: bool = False,
@@ -17,6 +19,7 @@ def _outcome_row(
         "ticket_id": ticket["ticket_id"],
         "content_hash": ticket_key(ticket, TICKET_FIELDNAMES)[1],
         "ticket_status": ticket_status,
+        "delivery_status": delivery_status.value,
     }
     if include_triage:
         row["category"] = ticket.get("category")
@@ -33,19 +36,34 @@ def build_outcome_rows(
 ) -> list[dict[str, Any]]:
     """Convert all batch ticket outcomes into database row dictionaries."""
     groups = (
-        (processor.triaged, "triaged", True, False),
-        (processor.needs_review, "needs_review", False, True),
-        (processor.not_triaged, "not_triaged", False, True),
-        (skipped_tickets, "skipped", False, False),
-        (invalid_tickets, "invalid", False, True),
+        (processor.triaged, "triaged", DeliveryStatus.PENDING, True, False),
+        (
+            processor.needs_review,
+            "needs_review",
+            DeliveryStatus.PENDING,
+            False,
+            True,
+        ),
+        (
+            processor.not_triaged,
+            "not_triaged",
+            DeliveryStatus.SKIPPED,
+            False,
+            True,
+        ),
+        (skipped_tickets, "skipped", DeliveryStatus.SKIPPED, False, False),
+        (invalid_tickets, "invalid", DeliveryStatus.SKIPPED, False, True),
     )
     return [
         _outcome_row(
             ticket,
             status,
+            delivery_status,
             include_triage=with_triage,
             include_reason=with_reason,
         )
-        for tickets, status, with_triage, with_reason in groups
+        for tickets, status, delivery_status, with_triage, with_reason in (
+            groups
+        )
         for ticket in tickets
     ]

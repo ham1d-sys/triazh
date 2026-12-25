@@ -10,6 +10,7 @@ from triazh.database.database import (
     init_db,
     insert_ticket_outcomes,
     update_batch,
+    update_ticket_delivery,
 )
 
 
@@ -133,3 +134,46 @@ def test_get_batch_returns_row_or_none(tmp_path: Path) -> None:
         "counts_json": json.dumps({"received": 1}),
         "error": None,
     }
+
+
+def test_update_ticket_delivery_and_constraints(tmp_path: Path) -> None:
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+    create_batch(
+        db_path,
+        batch_id="batch-1",
+        status="running",
+        started_at="2026-08-19T07:12:00Z",
+        prompt_sha256="p" * 64,
+        git_sha="deadbeef",
+        release=None,
+        config_json="{}",
+        counts_json="{}",
+    )
+    insert_ticket_outcomes(
+        db_path,
+        batch_id="batch-1",
+        updated_at="2026-08-19T07:12:05Z",
+        rows=[
+            {
+                "ticket_id": "T01",
+                "content_hash": "hash-1",
+                "ticket_status": "triaged",
+                "delivery_status": "pending",
+            }
+        ],
+    )
+    update_ticket_delivery(
+        db_path,
+        batch_id="batch-1",
+        ticket_id="T01",
+        delivery_status="delivered",
+        external_ref="page-123",
+        updated_at="2026-08-19T07:12:06Z",
+    )
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT delivery_status, external_ref "
+            "FROM tickets WHERE batch_id = 'batch-1' AND ticket_id = 'T01'"
+        ).fetchone()
+    assert row == ("delivered", "page-123")
