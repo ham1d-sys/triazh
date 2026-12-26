@@ -379,3 +379,111 @@ def test_partial_notion_failure_returns_202_and_completed_with_errors(
         ("T01", "delivered", "page-t01"),
         ("T02", "failed", None),
     ]
+
+
+def test_pending_write_ticket_is_written_without_retriaging_then_skipped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "test.db"
+    _configure_env(monkeypatch, db_path)
+    notion_calls: list[dict[str, Any]] = []
+    notion_responses = iter(
+        [
+            _notion_response(500, None, text="notion down"),
+            _notion_response(200, "page-t01"),
+        ]
+    )
+
+    def fake_notion_post(*args: Any, **kwargs: Any) -> MagicMock:
+        notion_calls.append(kwargs)
+        return next(notion_responses)
+
+    monkeypatch.setattr(
+        "triazh.application.write.requests.post", fake_notion_post
+    )
+
+    with TestClient(app) as client:
+        mock_openai = MagicMock()
+        mock_openai.responses.parse = AsyncMock(
+            return_value=_make_ok_response(category="billing", urgency="high")
+        )
+        mock_openai.close = AsyncMock()
+        app.state.client = mock_openai
+        headers = {"Authorization": "Bearer test-api-key"}
+
+        first = client.post(
+            "/triazh/tickets",
+            json=_make_payload([_make_ticket("T01")]),
+            headers=headers,
+        )
+        assert first.status_code == 202
+        first_batch_id = first.json()["batch_id"]
+        assert mock_openai.responses.parse.await_count == 1
+        assert len(notion_calls) == 1
+
+        second = client.post(
+            "/triazh/tickets",
+            json=_make_payload([_make_ticket("T01")]),
+            headers=headers,
+        )
+        assert second.status_code == 202
+        second_batch_id = second.json()["batch_id"]
+        assert mock_openai.responses.parse.await_count == 1
+        assert len(notion_calls) == 2
+
+        third = client.post(
+            "/triazh/tickets",
+            json=_make_payload([_make_ticket("T01")]),
+            headers=headers,
+        )
+        assert third.status_code == 202
+        third_batch_id = third.json()["batch_id"]
+        assert mock_openai.responses.parse.await_count == 1
+        assert len(notion_calls) == 2
+
+    retried_props = notion_calls[1]["json"]["properties"]
+    assert retried_props["status"] == {"select": {"name": "triaged"}}
+    assert retried_props["category"] == {"select": {"name": "billing"}}
+    assert retried_props["urgency"] == {"select": {"name": "high"}}
+
+    with sqlite3.connect(db_path) as conn:
+        first_batch = conn.execute(
+            "SELECT counts_json FROM batches WHERE batch_id = ?",
+            (first_batch_id,),
+        ).fetchone()
+        second_batch = conn.execute(
+            "SELECT status, counts_json FROM batches WHERE batch_id = ?",
+            (second_batch_id,),
+        ).fetchone()
+        third_batch = conn.execute(
+            "SELECT status, counts_json FROM batches WHERE batch_id = ?",
+            (third_batch_id,),
+        ).fetchone()
+        second_row = conn.execute(
+            "SELECT ticket_status, delivery_status, external_ref, "
+            "category, urgency FROM tickets "
+            "WHERE batch_id = ? AND ticket_id = 'T01'",
+            (second_batch_id,),
+        ).fetchone()
+        third_row = conn.execute(
+            "SELECT ticket_status, delivery_status, external_ref "
+            "FROM tickets WHERE batch_id = ? AND ticket_id = 'T01'",
+            (third_batch_id,),
+        ).fetchone()
+
+    assert first_batch is not None
+    assert json.loads(first_batch[0])["triaged"] == 1
+    assert second_batch is not None and second_batch[0] == "succeeded"
+    assert json.loads(second_batch[1])["triaged"] == 1
+    assert json.loads(second_batch[1])["skipped"] == 0
+    assert second_row == (
+        "triaged",
+        "delivered",
+        "page-t01",
+        "billing",
+        "high",
+    )
+    assert third_batch is not None and third_batch[0] == "succeeded"
+    assert json.loads(third_batch[1])["skipped"] == 1
+    assert json.loads(third_batch[1])["triaged"] == 0
+    assert third_row == ("skipped", "skipped", None)

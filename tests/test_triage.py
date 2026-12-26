@@ -7,6 +7,7 @@ import pytest
 from openai import APIConnectionError
 from tenacity import wait_none
 
+from triazh.application.hashing import ticket_key
 from triazh.application.settings import Settings
 from triazh.application.triage import (
     AbortTracker,
@@ -372,5 +373,33 @@ def test_triage_tickets_keeps_input_order_for_needs_review(
         assert [row["ticket_id"] for row in processor.needs_review] == [
             ticket["ticket_id"] for ticket in tickets
         ]
+
+    asyncio.run(run())
+
+
+def test_triage_tickets_accumulates_skipped_list(mock_client: MagicMock):
+    """Ensure _split_pending collects skipped tickets and skips API calls."""
+    tickets = make_tickets(3)
+    skipped_key = ticket_key(tickets[1], TICKET_FIELDNAMES)
+    mock_client.responses.parse = AsyncMock(
+        return_value=make_response_output()
+    )
+
+    async def run() -> None:
+        processor = TriageProcessor(
+            settings=make_settings(),
+            client=mock_client,
+            semaphore=asyncio.Semaphore(2),
+            tickets=tickets,
+            ticket_fieldnames=TICKET_FIELDNAMES,
+            triaged_keys={skipped_key},
+        )
+        await processor.triage_tickets()
+        assert processor.skipped == [tickets[1]]
+        assert [row["ticket_id"] for row in processor.triaged] == [
+            "T00",
+            "T02",
+        ]
+        assert mock_client.responses.parse.await_count == 2
 
     asyncio.run(run())

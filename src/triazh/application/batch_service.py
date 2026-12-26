@@ -31,7 +31,7 @@ from triazh.application.write import (
     write_tickets_to_notion,
 )
 from triazh.database.database import (
-    get_triaged_keys,
+    get_triaged_delivery_state,
     insert_ticket_outcomes,
     update_batch,
     update_ticket_delivery,
@@ -71,20 +71,27 @@ async def process_batch(
     valid_keys = [
         ticket_key(ticket, TICKET_FIELDNAMES) for ticket in valid_dicts
     ]
-    triaged_keys = get_triaged_keys(db_path, valid_keys)
-    skipped_tickets = [
-        ticket
-        for ticket in valid_dicts
-        if ticket_key(ticket, TICKET_FIELDNAMES) in triaged_keys
-    ]
+    delivered_keys, pending_write_by_key = get_triaged_delivery_state(
+        db_path, valid_keys
+    )
+    pending_write_tickets: list[dict[str, Any]] = []
+    triage_candidates: list[dict[str, str]] = []
+    for ticket in valid_dicts:
+        key = ticket_key(ticket, TICKET_FIELDNAMES)
+        if key in pending_write_by_key:
+            pending_write_tickets.append(
+                {**ticket, **pending_write_by_key[key]}
+            )
+        else:
+            triage_candidates.append(ticket)
 
     processor = TriageProcessor(
         settings=settings,
         client=client,
         semaphore=semaphore,
-        tickets=valid_dicts,
+        tickets=triage_candidates,
         ticket_fieldnames=TICKET_FIELDNAMES,
-        triaged_keys=triaged_keys,
+        triaged_keys=delivered_keys,
     )
 
     status: RunStatus | None = None
@@ -101,8 +108,8 @@ async def process_batch(
     counts = CountsInfo(
         received=len(data.tickets),
         invalid=len(invalid_tickets),
-        skipped=processor.skipped,
-        triaged=len(processor.triaged),
+        skipped=len(processor.skipped),
+        triaged=len(processor.triaged) + len(pending_write_tickets),
         needs_review=len(processor.needs_review),
         not_triaged=len(processor.not_triaged),
     )
@@ -132,7 +139,7 @@ async def process_batch(
 
     finished_at = utc_now_iso()
     outcome_rows = build_outcome_rows(
-        invalid_tickets, skipped_tickets, processor
+        invalid_tickets, pending_write_tickets, processor
     )
     insert_ticket_outcomes(
         db_path,
@@ -141,7 +148,8 @@ async def process_batch(
         updated_at=finished_at,
     )
 
-    if processor.triaged or processor.needs_review:
+    triaged_to_write = [*processor.triaged, *pending_write_tickets]
+    if triaged_to_write or processor.needs_review:
 
         def _mark_writing(ticket_id: str) -> None:
             update_ticket_delivery(
@@ -170,7 +178,7 @@ async def process_batch(
 
         write_results = await asyncio.to_thread(
             write_tickets_to_notion,
-            triaged=processor.triaged,
+            triaged=triaged_to_write,
             needs_review=processor.needs_review,
             settings=settings,
             on_start=_mark_writing,

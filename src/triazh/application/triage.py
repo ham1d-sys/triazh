@@ -99,7 +99,7 @@ class TriageProcessor:
         self.triaged: list[dict[str, str]] = []
         self.needs_review: list[dict[str, str]] = []
         self.not_triaged: list[dict[str, str]] = []
-        self.skipped = 0
+        self.skipped: list[dict[str, str]] = []
         self.attempted_keys: set[TicketKey] = set()
         self.triage_ticket = retry(
             retry=retry_if_exception_type(self.settings.retry_exceptions),
@@ -173,7 +173,7 @@ class TriageProcessor:
         pending = []
         for ticket in self.tickets:
             if ticket_key(ticket, self.ticket_fieldnames) in self.triaged_keys:
-                self.skipped += 1
+                self.skipped.append(ticket)
             else:
                 pending.append(ticket)
         return pending

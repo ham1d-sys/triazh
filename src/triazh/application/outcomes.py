@@ -31,12 +31,18 @@ def _outcome_row(
 
 def build_outcome_rows(
     invalid_tickets: list[dict[str, Any]],
-    skipped_tickets: list[dict[str, Any]],
+    pending_write_tickets: list[dict[str, Any]],
     processor: TriageProcessor,
 ) -> list[dict[str, Any]]:
     """Convert all batch ticket outcomes into database row dictionaries."""
     groups = (
-        (processor.triaged, "triaged", DeliveryStatus.PENDING, True, False),
+        (
+            [*processor.triaged, *pending_write_tickets],
+            "triaged",
+            DeliveryStatus.PENDING,
+            True,
+            False,
+        ),
         (
             processor.needs_review,
             "needs_review",
@@ -51,7 +57,7 @@ def build_outcome_rows(
             False,
             True,
         ),
-        (skipped_tickets, "skipped", DeliveryStatus.SKIPPED, False, False),
+        (processor.skipped, "skipped", DeliveryStatus.SKIPPED, False, False),
         (invalid_tickets, "invalid", DeliveryStatus.SKIPPED, False, True),
     )
     return [

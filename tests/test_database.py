@@ -5,6 +5,7 @@ from pathlib import Path
 from triazh.database.database import (
     create_batch,
     get_batch,
+    get_triaged_delivery_state,
     get_triaged_keys,
     has_idempotency_key,
     init_db,
@@ -177,3 +178,105 @@ def test_update_ticket_delivery_and_constraints(tmp_path: Path) -> None:
             "FROM tickets WHERE batch_id = 'batch-1' AND ticket_id = 'T01'"
         ).fetchone()
     assert row == ("delivered", "page-123")
+
+
+def test_connect_recreates_schema_when_db_deleted_or_empty(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "app.db"
+    assert has_idempotency_key(db_path, "idem-1") is False
+
+    db_path.write_bytes(b"")
+    assert get_batch(db_path, "missing") is None
+
+
+def test_get_triaged_delivery_state_separates_external_ref_presence(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "test.db"
+    init_db(db_path)
+    for batch_id in ("batch-1", "batch-2"):
+        create_batch(
+            db_path,
+            batch_id=batch_id,
+            status="completed_with_errors",
+            started_at="2026-08-19T07:12:00Z",
+            prompt_sha256="p" * 64,
+            git_sha="deadbeef",
+            release=None,
+            config_json="{}",
+            counts_json="{}",
+        )
+
+    insert_ticket_outcomes(
+        db_path,
+        batch_id="batch-1",
+        updated_at="2026-08-19T07:12:05Z",
+        rows=[
+            {
+                "ticket_id": "T01",
+                "content_hash": "hash-1",
+                "ticket_status": "triaged",
+                "delivery_status": "failed",
+                "category": "bug",
+                "urgency": "low",
+                "external_ref": None,
+            },
+            {
+                "ticket_id": "T02",
+                "content_hash": "hash-2",
+                "ticket_status": "triaged",
+                "delivery_status": "failed",
+                "category": "billing",
+                "urgency": "medium",
+                "external_ref": None,
+            },
+            {
+                "ticket_id": "T03",
+                "content_hash": "hash-3",
+                "ticket_status": "needs_review",
+                "delivery_status": "failed",
+                "review_reason": "refusal",
+                "external_ref": None,
+            },
+        ],
+    )
+    insert_ticket_outcomes(
+        db_path,
+        batch_id="batch-2",
+        updated_at="2026-08-19T07:13:05Z",
+        rows=[
+            {
+                "ticket_id": "T01",
+                "content_hash": "hash-1",
+                "ticket_status": "triaged",
+                "delivery_status": "delivered",
+                "category": "bug",
+                "urgency": "low",
+                "external_ref": "page-t01",
+            },
+            {
+                "ticket_id": "T02",
+                "content_hash": "hash-2",
+                "ticket_status": "triaged",
+                "delivery_status": "failed",
+                "category": "billing",
+                "urgency": "high",
+                "external_ref": None,
+            },
+        ],
+    )
+
+    delivered, pending_write = get_triaged_delivery_state(
+        db_path,
+        [
+            ("T01", "hash-1"),
+            ("T02", "hash-2"),
+            ("T03", "hash-3"),
+            ("T04", "hash-4"),
+        ],
+    )
+    assert delivered == {("T01", "hash-1")}
+    assert pending_write == {
+        ("T02", "hash-2"): {"category": "billing", "urgency": "high"}
+    }
